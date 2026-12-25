@@ -1,0 +1,750 @@
+<script lang="ts">
+	import { onDestroy, tick } from 'svelte';
+	import { Chess } from 'chess.js';
+	import type { Key } from 'chessground/types';
+	import TrainerBoard from '$lib/trainer/TrainerBoard.svelte';
+	import { applyUciMove } from '$lib/chess';
+	import { play, type Mistake } from './local';
+
+	export let item: Mistake | null;
+	export let puzzle: Mistake['puzzle'];
+	export let busy: boolean;
+	export let record: (solved: boolean) => Promise<boolean>;
+	export let hasNext: boolean;
+	export let onNext: () => void;
+	export let onHome: () => void;
+	export let onSuspend: () => void;
+
+	// A new keyed component starts each attempt. Looking back never changes the grade.
+
+	const black = puzzle.fen.includes(' b ');
+	const first = Number(puzzle.fen.split(' ')[5]) || 1;
+	const start = { fen: puzzle.fen, uci: puzzle.lastMove, san: '' };
+	const positions = [start];
+	for (const move of puzzle.solution)
+		positions.push(applyUciMove(positions[positions.length - 1].fen, move));
+	const last = positions.length - 1;
+	let cursor = 0;
+	let reached = 0;
+	let flipped = false;
+	let graded: boolean | null = null;
+	let finished = false;
+	let retrying = false;
+	let failed = '';
+	let preview: typeof start | null = null;
+	let promotion = '';
+	let pending = false;
+	let playing = false;
+	let timer: ReturnType<typeof setTimeout>;
+	let syncKey = 0;
+	let destroyed = false;
+	$: position = preview ?? positions[cursor];
+	$: history = cursor < reached && !finished;
+	$: locked = busy || pending || !!preview || !!promotion;
+	$: enabled = !locked && !finished && !history;
+	$: lastMove = position.uci
+		? [position.uci.slice(0, 2) as Key, position.uci.slice(2, 4) as Key]
+		: undefined;
+	$: heading = finished
+		? retrying
+			? 'Practice complete'
+			: graded
+				? 'Solved'
+				: 'Missed'
+		: history
+			? 'Reviewing moves'
+			: failed
+				? 'Try again'
+				: pending
+					? 'Good move'
+					: reached
+						? 'Keep going'
+						: black
+							? 'Black to move'
+							: 'White to move';
+	$: detail = finished
+		? !item
+			? graded
+				? 'Win recorded on Lichess.'
+				: 'Loss recorded on Lichess. Retries are unrated.'
+			: (retrying ? 'Original grade kept. ' : '') +
+				'Next review ' +
+				new Date(item.card.due).toLocaleString(undefined, {
+					month: 'short',
+					day: 'numeric',
+					hour: 'numeric',
+					minute: '2-digit'
+				})
+		: history
+			? 'Return to the latest move to continue.'
+			: failed
+				? failed +
+					' was incorrect. ' +
+					(graded ? 'Your grade is unchanged.' : 'The miss is saved.')
+				: pending
+					? 'Waiting for the reply…'
+					: retrying
+						? 'Practice only. Your grade is saved.'
+						: reached
+							? 'Correct so far. Find the next move.'
+							: 'Find the best continuation.';
+	onDestroy(() => {
+		destroyed = true;
+		clearTimeout(timer);
+	});
+
+	function seek(to: number) {
+		if (locked) return;
+		clearTimeout(timer);
+		playing = false;
+		cursor = Math.max(0, Math.min(to, reached));
+	}
+	function autoplay() {
+		if (playing) {
+			seek(cursor);
+			return;
+		}
+		if (cursor === reached) cursor = 0;
+		playing = true;
+		function advance() {
+			cursor++;
+			if (cursor === reached) playing = false;
+			else timer = setTimeout(advance, 850);
+		}
+		timer = setTimeout(advance, 450);
+	}
+	function practice() {
+		seek(0);
+		finished = false;
+		reached = 0;
+		retrying = true;
+		failed = '';
+	}
+	async function saveOnce(solved: boolean) {
+		if (graded === null) {
+			if (!(await record(solved)) || destroyed) {
+				syncKey++;
+				return false;
+			}
+			graded = solved;
+		}
+		return true;
+	}
+	async function reveal() {
+		if (locked || !(await saveOnce(false))) return;
+		cursor = reached;
+		reached = last;
+		finished = true;
+		failed = '';
+		retrying = false;
+		autoplay();
+	}
+	async function move(uci: string) {
+		if (!enabled) return;
+		const fen = positions[reached].fen;
+		const legal = new Chess(fen)
+			.moves({ verbose: true })
+			.filter((m) => m.lan.startsWith(uci));
+		if (!legal.length) {
+			syncKey++;
+			return;
+		}
+		if (legal.length > 1) {
+			promotion = uci;
+			syncKey++;
+			return;
+		}
+		failed = '';
+		const result = play(fen, uci, puzzle.solution, reached);
+		if (result.solved === false) {
+			preview = applyUciMove(fen, uci);
+			if (!(await saveOnce(false))) {
+				preview = null;
+				return;
+			}
+			failed = preview.san;
+			retrying = true;
+			timer = setTimeout(() => {
+				preview = null;
+				syncKey++;
+			}, 460);
+			return;
+		}
+		if (result.solved === true) {
+			if (!(await saveOnce(true))) return;
+			// A different legal mate also wins. Show the line actually played.
+			positions[reached + 1] = applyUciMove(fen, uci);
+			reached++;
+			cursor = reached;
+			finished = true;
+			return;
+		}
+		reached++;
+		cursor = reached;
+		pending = true;
+		timer = setTimeout(() => {
+			reached++;
+			cursor = reached;
+			pending = false;
+		}, 390);
+	}
+	async function promote(piece: string) {
+		const uci = promotion;
+		promotion = '';
+		syncKey++;
+		await tick();
+		if (piece) void move(uci + piece);
+	}
+	function keyboard(event: KeyboardEvent) {
+		if (event.metaKey || event.ctrlKey || event.altKey) return;
+		if (promotion && event.key === 'Escape') {
+			promote('');
+			return;
+		}
+		if (locked) return;
+		switch (event.key) {
+			case 'ArrowLeft':
+				seek(cursor - 1);
+				break;
+			case 'ArrowRight':
+				seek(cursor + 1);
+				break;
+			case 'Home':
+				seek(0);
+				break;
+			case 'End':
+				seek(reached);
+				break;
+			case 'f':
+			case 'F':
+				flipped = !flipped;
+				break;
+			case 'Enter':
+				if (
+					!finished ||
+					event.target instanceof HTMLButtonElement ||
+					event.target instanceof HTMLAnchorElement
+				)
+					return;
+				onNext();
+				break;
+			default:
+				return;
+		}
+		event.preventDefault();
+	}
+</script>
+
+<svelte:window onkeydown={keyboard} />
+<div class="workspace">
+	<div class="surface">
+		<TrainerBoard
+			positionFen={position.fen}
+			orientation={black !== flipped ? 'black' : 'white'}
+			{syncKey}
+			{enabled}
+			{lastMove}
+			onMove={(from, to) => void move(from + to)}
+		/>
+		{#if promotion}
+			<div class="promotion">
+				<b>Promote to</b>
+				{#each ['Queen', 'Rook', 'Bishop', 'Knight'] as name, i (name)}
+					<button onclick={() => promote('qrbn'[i])}>{name}</button>
+				{/each}
+				<button onclick={() => promote('')}>Cancel</button>
+			</div>
+		{/if}
+	</div>
+
+	<aside>
+		<div class="panel">
+			<div class="meta">
+				<a
+					href={'https://lichess.org/training/' + puzzle.id}
+					target="_blank"
+					rel="noreferrer">Puzzle #{puzzle.id} ↗</a
+				>
+				<span>Rating <b>{puzzle.rating}</b></span>
+			</div>
+			<div
+				class="feedback"
+				aria-live="polite"
+				class:success={(finished && (graded || retrying)) ||
+					(!finished && reached && !failed && !history)}
+				class:failure={!history && (finished ? !graded && !retrying : !!failed)}
+			>
+				<div class="symbol" aria-hidden="true">
+					{finished
+						? graded || retrying
+							? '✓'
+							: '×'
+						: history
+							? '↶'
+							: failed
+								? '×'
+								: reached
+									? '✓'
+									: black
+										? '♚'
+										: '♔'}
+				</div>
+				<div>
+					<h1 id="page-title">{heading}</h1>
+					<p>{detail}</p>
+				</div>
+			</div>
+			<div class="notation">
+				<div class="label">{finished ? 'Solution' : 'Moves'}</div>
+				<div class="line">
+					{#if !reached}<span class="empty">Play a move on the board.</span
+						>{/if}
+					{#each positions.slice(1, reached + 1) as step, i (i)}
+						{@const offset = i + Number(black)}
+						{#if offset % 2 === 0 || !i}<span class="number"
+								>{first + Math.floor(offset / 2)}{offset % 2 ? '…' : '.'}</span
+							>{/if}
+						<button
+							disabled={locked}
+							class:active={cursor === i + 1}
+							aria-current={cursor === i + 1 ? 'step' : undefined}
+							onclick={() => seek(i + 1)}>{step.san}</button
+						>
+					{/each}
+				</div>
+			</div>
+			<nav aria-label="Move history">
+				{#each ['First move', 'Previous move', 'Next move', 'Last move', 'Flip board'] as title, i (title)}
+					<button
+						aria-label={title}
+						title={title + ' (' + ['Home', '←', '→', 'End', 'F'][i] + ')'}
+						disabled={locked ||
+							(i < 2 ? cursor === 0 : i < 4 && cursor === reached)}
+						onclick={() => {
+							if (i === 4) flipped = !flipped;
+							else seek([0, cursor - 1, cursor + 1, reached][i]);
+						}}
+					>
+						<svg
+							viewBox="0 0 24 24"
+							width="20"
+							height="20"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							aria-hidden="true"
+						>
+							<path
+								d={[
+									'M6 5v14M18 5l-8 7 8 7',
+									'M15 5l-8 7 8 7',
+									'M9 5l8 7-8 7',
+									'M18 5v14M6 5l8 7-8 7',
+									'M3 8h17l-4-4M21 16H4l4 4'
+								][i]}
+							/>
+						</svg>
+					</button>
+				{/each}
+			</nav>
+			<div class="actions">
+				{#if finished}
+					<button class="primary" disabled={busy} onclick={onNext}
+						>{hasNext ? 'Next puzzle →' : 'Finish session'}</button
+					>
+					<div class="pair">
+						<button onclick={autoplay}
+							>{playing
+								? 'Pause'
+								: cursor === reached
+									? 'Replay'
+									: 'Play moves'}</button
+						>
+						<button onclick={practice}>Practice again</button>
+					</div>
+				{:else if history}<button class="primary" onclick={() => seek(reached)}
+						>Return to puzzle →</button
+					>
+				{:else}
+					<button class="show" disabled={locked} onclick={reveal}
+						>{item || graded !== null
+							? 'Show solution'
+							: 'Show solution (rated loss)'}</button
+					>
+				{/if}
+			</div>
+		</div>
+		{#if finished}
+			<div class="info">
+				<p class="stats">
+					{puzzle.plays.toLocaleString()} plays on Lichess {#if item}· {item
+							.attempts.length}
+						{item.attempts.length === 1 ? 'review' : 'reviews'}{/if}
+				</p>
+				<div class="tags">
+					{#each puzzle.themes as theme (theme)}<span
+							>{theme.replace(/([A-Z0-9])/g, ' $1')}</span
+						>{/each}
+				</div>
+				<a
+					href={'https://lichess.org/analysis/standard/' +
+						position.fen.replaceAll(' ', '_')}
+					target="_blank"
+					rel="noreferrer">Analyze this position ↗</a
+				>
+			</div>
+		{/if}
+		<div class="links">
+			<button disabled={busy} onclick={onHome}>← Back to today</button>
+			{#if item}<button disabled={busy} onclick={onSuspend}
+					>Suspend puzzle</button
+				>{/if}
+		</div>
+		<div class="help">
+			<kbd>←</kbd> <kbd>→</kbd> Step through moves <kbd>F</kbd> Flip
+		</div>
+	</aside>
+</div>
+
+<style>
+	.workspace {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) clamp(306px, 29vw, 360px);
+		width: min(100%, calc(100dvh - 110px + clamp(306px, 29vw, 360px) + 24px));
+		margin: 24px auto;
+		gap: 24px;
+		align-items: start;
+	}
+	.surface {
+		position: relative;
+		min-width: 0;
+	}
+	aside {
+		display: grid;
+		gap: 14px;
+		min-width: 0;
+	}
+	.panel,
+	.info,
+	.promotion {
+		border-radius: 12px;
+		background: #fff;
+		box-shadow: 0 3px 12px #24333309;
+		border: 1px solid #d3ddda;
+		overflow: hidden;
+	}
+	.meta,
+	.links,
+	.help,
+	.feedback,
+	nav,
+	.line,
+	.tags,
+	.pair {
+		display: flex;
+		align-items: center;
+	}
+	.meta,
+	.links {
+		justify-content: space-between;
+	}
+	.meta {
+		padding: 17px 20px;
+		border-bottom: 1px solid #e4ebe8;
+		font-size: 14px;
+		color: #61736d;
+	}
+	.meta b {
+		color: #243733;
+		font-variant-numeric: tabular-nums;
+	}
+	a,
+	button {
+		color: #195947;
+		font-weight: 650;
+		text-decoration: none;
+	}
+	a:hover {
+		text-decoration: underline;
+	}
+	button {
+		font: inherit;
+		font-size: 14px;
+		font-weight: 620;
+		cursor: pointer;
+		border: none;
+		background: none;
+		border-radius: 7px;
+		min-height: 42px;
+		transition: background 0.12s;
+	}
+	button:hover:not(:disabled) {
+		background: #e6efeb;
+	}
+	button:disabled {
+		opacity: 0.36;
+		cursor: default;
+	}
+	.feedback {
+		gap: 15px;
+		padding: 22px 20px;
+		min-height: 118px;
+	}
+	h1,
+	p {
+		margin: 0;
+	}
+	h1 {
+		font-size: 23px;
+		letter-spacing: -0.65px;
+		line-height: 1.16;
+	}
+	p {
+		margin-top: 5px;
+		font-size: 14px;
+		line-height: 1.42;
+		color: #536761;
+	}
+	.symbol {
+		display: grid;
+		place-items: center;
+		flex: 0 0 48px;
+		height: 48px;
+		background: #f5f6f4;
+		border: 1px solid #dce5e0;
+		font:
+			32px 'Apple Symbols',
+			'Segoe UI Symbol',
+			sans-serif;
+		border-radius: 50%;
+	}
+	.success {
+		background: #eef8f0;
+		color: #146045;
+	}
+	.failure {
+		background: #fff3ee;
+		color: #a63926;
+	}
+	.success .symbol,
+	.failure .symbol {
+		color: white;
+		font: 700 26px system-ui;
+		border: none;
+		background: #1d795b;
+	}
+	.failure .symbol {
+		background: #bf4930;
+	}
+	.notation {
+		padding: 16px 20px;
+		border-block: 1px solid #e1e8e4;
+		background: #fafbfa;
+	}
+	.label {
+		text-transform: uppercase;
+		letter-spacing: 1.4px;
+		color: #687a74;
+		font-size: 11px;
+		font-weight: 700;
+	}
+	.line {
+		gap: 2px;
+		flex-wrap: wrap;
+		margin-top: 8px;
+		min-height: 33px;
+	}
+	.line button {
+		min-height: 32px;
+		padding: 4px 9px;
+		font-size: 16px;
+		color: #243632;
+	}
+	.line .active {
+		background: #d4eae1;
+		color: #0d6249;
+	}
+	.number,
+	.empty {
+		color: #697873;
+		font-size: 14px;
+	}
+	.number {
+		margin-right: 4px;
+	}
+	.number:not(:first-child) {
+		margin-left: 8px;
+	}
+	nav {
+		padding: 5px 8px;
+		background: #fff;
+		border-bottom: 1px solid #e1e8e4;
+	}
+	nav button {
+		flex: 1;
+		display: grid;
+		place-items: center;
+		color: #354c47;
+	}
+	nav button:last-child {
+		border-left: 1px solid #e1e8e4;
+		border-radius: 0;
+	}
+	.actions,
+	.info {
+		padding: 16px 18px;
+	}
+	.actions > button {
+		width: 100%;
+		min-height: 46px;
+		font-size: 15px;
+	}
+	.show,
+	.pair button {
+		background: #eaf2ee;
+	}
+	.pair {
+		gap: 8px;
+		margin-top: 10px;
+	}
+	.pair button {
+		flex: 1;
+	}
+	button.primary {
+		background: #13644f;
+		color: white;
+	}
+	button.primary:hover:not(:disabled) {
+		background: #084d3b;
+	}
+	.links button {
+		color: #50645d;
+		padding: 0 9px;
+	}
+	.links button:last-child:hover {
+		background: #f8e4db;
+		color: #8c3a22;
+	}
+	.help {
+		justify-content: center;
+		font-size: 12px;
+		color: #566b65;
+		gap: 5px;
+	}
+	kbd {
+		font: 600 12px system-ui;
+		padding: 2px 5px;
+		background: #f8faf9;
+		border: 1px solid #cdd9d4;
+		border-bottom-width: 2px;
+		border-radius: 4px;
+	}
+	kbd:last-child {
+		margin-left: 9px;
+	}
+	.info {
+		font-size: 14px;
+	}
+	.stats {
+		margin: 0 0 10px;
+	}
+	.tags {
+		gap: 6px;
+		flex-wrap: wrap;
+		margin-bottom: 12px;
+	}
+	.tags span {
+		border-radius: 5px;
+		background: #eff3f2;
+		padding: 4px 7px;
+		text-transform: capitalize;
+		font-size: 13px;
+	}
+	.promotion {
+		position: absolute;
+		inset: 50% auto auto 50%;
+		transform: translate(-50%, -50%);
+		padding: 16px;
+		z-index: 20;
+		display: grid;
+		min-width: 190px;
+		text-align: center;
+	}
+	@media (max-width: 760px) {
+		.workspace {
+			grid-template-columns: minmax(0, 1fr);
+			width: min(100%, 520px);
+			margin: 12px auto;
+			gap: 10px;
+		}
+		aside {
+			gap: 4px;
+		}
+		.panel {
+			display: grid;
+			grid-template-columns: 1fr auto;
+		}
+		.feedback,
+		.notation,
+		nav,
+		.actions,
+		.meta {
+			grid-column: 1/-1;
+		}
+		.meta {
+			padding: 9px 14px;
+			font-size: 13px;
+		}
+		.feedback {
+			min-height: 0;
+			padding: 12px 14px;
+			gap: 12px;
+		}
+		.symbol {
+			height: 36px;
+			flex-basis: 36px;
+			font-size: 24px;
+		}
+		h1 {
+			font-size: 19px;
+		}
+		p {
+			font-size: 13px;
+			margin-top: 3px;
+		}
+		.notation {
+			padding: 6px 12px;
+		}
+		.line {
+			margin: 0;
+		}
+		.label,
+		.help {
+			display: none;
+		}
+		nav {
+			padding: 0 8px;
+		}
+		.actions {
+			padding: 10px 12px;
+		}
+		.actions > button {
+			min-height: 42px;
+		}
+	}
+	@media (min-width: 761px) and (max-height: 640px) {
+		.workspace {
+			margin: 10px auto;
+			width: min(100%, calc(100dvh + 248px));
+		}
+		.feedback {
+			min-height: 0;
+			padding: 14px;
+		}
+		.help {
+			display: none;
+		}
+	}
+</style>

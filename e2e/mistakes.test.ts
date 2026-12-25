@@ -1,0 +1,241 @@
+import { expect, test } from '@playwright/test';
+
+const puzzles = [
+	{
+		id: 'abc12',
+		rating: 1700,
+		fen: '7k/8/6K1/8/8/8/8/R7 w - - 0 1',
+		lastMove: 'g8h8',
+		solution: ['a1a8'],
+		themes: ['mateIn1'],
+		plays: 800
+	},
+	{
+		id: '1XuvU',
+		rating: 2187,
+		fen: 'r4r2/1pp2p1k/p2p3p/b2n1P2/2qP2Q1/2P1R3/P4PPP/2R4K w - - 1 1',
+		lastMove: 'f4d5',
+		solution: ['e3h3', 'c4d3', 'h3d3'],
+		themes: ['middlegame', 'short', 'crushing'],
+		plays: 26463
+	}
+];
+for (const [puzzle, drag] of [
+	[puzzles[0], false],
+	[puzzles[1], false],
+	[puzzles[1], true]
+] as const) {
+	test(
+		'import, suspend, restore and solve ' +
+			puzzle.id +
+			(drag ? ' by drag' : ' by click'),
+		async ({ page }) => {
+			const token = 'mock-' + puzzle.id + '-' + drag;
+			const date = Date.now() - 600000;
+			await page.route('https://lichess.org/**', async (route) => {
+				const url = new URL(route.request().url());
+				if (url.pathname === '/oauth') {
+					expect(url.searchParams.get('scope')).toBe(
+						'puzzle:read puzzle:write'
+					);
+					expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+					const location =
+						url.searchParams.get('redirect_uri') +
+						'?code=fake&state=' +
+						url.searchParams.get('state');
+					return route.fulfill({ status: 302, headers: { location } });
+				}
+				if (url.pathname === '/api/token')
+					return route.fulfill({ json: { access_token: token } });
+				if (url.pathname === '/api/puzzle/activity') {
+					expect(route.request().headers().authorization).toBe(
+						'Bearer ' + token
+					);
+					return route.fulfill({
+						body: [
+							{ date, win: true, puzzle: { ...puzzle, id: 'won12' } },
+							{ date, win: false, puzzle }
+						]
+							.map((r) => JSON.stringify(r))
+							.join('\n')
+					});
+				}
+				return route.abort();
+			});
+			await page.goto('/');
+			const button = (name: string) => page.getByRole('button', { name });
+			await button('Connect Lichess').click();
+			await expect(page.getByText('1 active mistake')).toBeVisible();
+			await button('Review mistakes').click();
+			await button('Suspend puzzle').click();
+			await button('Undo').click();
+			await button('Review mistakes').click();
+			await button('Suspend puzzle').click();
+			await expect(button('Suspended (1)')).toBeVisible();
+			await page.reload();
+			await button('Suspended (1)').click();
+			await button('Restore').click();
+			await button('← Today').click();
+			await button('Review mistakes').click();
+			const board = page.locator('cg-board');
+			await expect(board).toBeVisible();
+			const rect = await board.boundingBox();
+			if (!rect) throw new Error('Missing board');
+			for (const move of puzzle.solution.filter((_, i) => i % 2 === 0)) {
+				const position = (square: string) => ({
+					x: (rect.width * (square.charCodeAt(0) - 97 + 0.5)) / 8,
+					y: (rect.height * (8.5 - Number(square[1]))) / 8
+				});
+				const from = position(move.slice(0, 2));
+				const to = position(move.slice(2, 4));
+				if (drag) {
+					await board.dragTo(board, {
+						sourcePosition: from,
+						targetPosition: to
+					});
+				} else {
+					await board.click({ position: from });
+					await board.click({ position: to });
+				}
+				if (move === 'e3h3') {
+					// Wait for the forced reply ...Qd3 before trying Rxd3.
+					await expect
+						.poll(async () => {
+							const queen = await board
+								.locator('piece.black.queen')
+								.boundingBox();
+							return queen && Math.round(((queen.x - rect.x) * 8) / rect.width);
+						})
+						.toBe(3);
+				}
+			}
+			await expect(page.getByRole('heading', { name: 'Solved' })).toBeVisible();
+			await button('Finish session').click();
+			await expect(page.getByText('0 due now')).toBeVisible();
+			await page.reload();
+			await expect(
+				page.getByText('1 of 30 daily slots used.', { exact: false })
+			).toBeVisible();
+		}
+	);
+}
+
+test('D1 isolates accounts and rejects stale edits atomically', async ({
+	request
+}) => {
+	const url = '/api/deck';
+	const headers = { Authorization: 'Bearer mock-alice' };
+	const bob = { Authorization: 'Bearer mock-bob' };
+	expect((await request.get(url)).status()).toBe(401);
+	expect(
+		(
+			await request.get(url, { headers: { Authorization: 'Bearer invalid' } })
+		).status()
+	).toBe(401);
+	const empty = await (await request.get(url, { headers })).json();
+	expect(empty.account).toBe('alice');
+	const item = {
+		puzzle: puzzles[0],
+		card: { due: new Date().toISOString() },
+		attempts: [],
+		suspended: false,
+		missed: Date.now()
+	};
+	const data = { ...empty, cards: [item] };
+	expect((await request.patch(url, { headers: bob, data })).status()).toBe(400);
+	expect((await request.patch(url, { headers, data })).status()).toBe(200);
+	expect(
+		(
+			await request.patch(url, {
+				headers,
+				data: { ...data, cards: [{ ...item, suspended: true }] }
+			})
+		).status()
+	).toBe(409);
+	const updates = await Promise.all(
+		[true, false].map((suspended) =>
+			request.patch(url, {
+				headers,
+				data: { ...data, revision: 1, cards: [{ ...item, suspended }] }
+			})
+		)
+	);
+	expect(updates.map((r) => r.status()).sort()).toEqual([200, 409]);
+	const saved = await (await request.get(url, { headers })).json();
+	expect(saved.revision).toBe(2);
+	expect(saved.cards).toEqual([{ ...item, suspended: updates[0].ok() }]);
+	expect(
+		(await (await request.get(url, { headers: bob })).json()).cards
+	).toEqual([]);
+});
+
+test('imports a browser deck and keeps it in a fresh browser context', async ({
+	page,
+	browser
+}) => {
+	const token = 'mock-migration';
+	const account = 'migration';
+	const legacy = {
+		account,
+		cards: [
+			{
+				puzzle: puzzles[0],
+				missed: Date.now(),
+				attempts: [],
+				suspended: true,
+				card: {
+					due: new Date().toISOString(),
+					state: 1,
+					reps: 1,
+					stability: 1,
+					difficulty: 5
+				}
+			}
+		]
+	};
+	await page.goto('/');
+	await page.evaluate(
+		({ token, legacy }) =>
+			new Promise<void>((resolve, reject) => {
+				sessionStorage.setItem('mistakes.access', JSON.stringify({ token }));
+				const open = indexedDB.open('chess-tactics-local', 1);
+				open.onupgradeneeded = () => open.result.createObjectStore('decks');
+				open.onsuccess = () => {
+					const tx = open.result.transaction('decks', 'readwrite');
+					tx.objectStore('decks').put(legacy, legacy.account);
+					tx.oncomplete = () => {
+						open.result.close();
+						resolve();
+					};
+					tx.onerror = () => reject(tx.error);
+				};
+			}),
+		{ token, legacy }
+	);
+	await page.route('https://lichess.org/api/puzzle/activity**', (route) =>
+		route.fulfill({ body: '' })
+	);
+	await page.reload();
+	await page.getByText('Deck & backup').click();
+	await page.getByRole('button', { name: 'Import browser deck (1)' }).click();
+	await expect(
+		page.getByText('Browser deck merged.', { exact: false })
+	).toBeVisible();
+	const second = await browser.newPage();
+	try {
+		await second.addInitScript(
+			(token) =>
+				sessionStorage.setItem('mistakes.access', JSON.stringify({ token })),
+			token
+		);
+		await second.route('https://lichess.org/api/puzzle/activity**', (route) =>
+			route.fulfill({ body: '' })
+		);
+		await second.goto(page.url());
+		await expect(
+			second.getByRole('button', { name: 'Suspended (1)' })
+		).toBeVisible();
+	} finally {
+		await second.close();
+	}
+});

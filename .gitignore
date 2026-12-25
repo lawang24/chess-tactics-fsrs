@@ -1,0 +1,20 @@
+node_modules
+
+# Build outputs
+/.svelte-kit
+/build
+/package
+/dist
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Tooling
+.DS_Store
+coverage
+playwright-report
+test-results
+
+.cloudflare/

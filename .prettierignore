@@ -1,0 +1,12 @@
+build
+.claude
+.svelte-kit
+coverage
+node_modules
+package
+package-lock.json
+playwright-report
+test-results
+
+.cloudflare
+dist
