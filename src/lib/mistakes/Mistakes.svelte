@@ -312,12 +312,36 @@
 				>
 			</div>
 		{:else if screen === 'board' && summary}
-			<div class="progress">
+			{#if current}
+				<button
+					class="suspend"
+					disabled={busy}
+					onclick={() => current && toggle(current)}>Suspend puzzle</button
+				>
+			{/if}
+			<div class="progress desktop-progress">
 				<span>{summary.done} reviewed today</span>
 				<strong>{summary.items.length} due</strong>
 			</div>
 		{/if}
 	</header>
+	{#if screen === 'board' && current && summary}
+		<div class="daily-counts" aria-live="polite">
+			<div>
+				<strong>{summary.done} reviewed today</strong><span
+					>Distinct puzzles</span
+				>
+			</div>
+			<div>
+				<strong>{summary.items.length} due now</strong><span
+					>{summary.firstReviews} first {summary.firstReviews === 1
+						? 'review'
+						: 'reviews'} · {summary.retries}
+					{summary.retries === 1 ? 'retry' : 'retries'}</span
+				>
+			</div>
+		</div>
+	{/if}
 	{#if error}<div class="notice" role="alert">
 			{error}
 			{#if remaining}
@@ -552,18 +576,20 @@
 			{:else}<p>No suspended puzzles.</p>{/each}
 		</main>
 	{:else if current || fresh}
-		{#key sessionIndex}
-			<PuzzleReview
-				item={current}
-				puzzle={fresh ?? current!.puzzle}
-				{busy}
-				record={fresh ? recordFresh : record}
-				hasNext={Boolean(fresh || summary?.items.length)}
-				onNext={fresh ? startFresh : start}
-				onHome={home}
-				onSuspend={() => current && toggle(current)}
-			/>
-		{/key}
+		<div class="puzzle">
+			{#key sessionIndex}
+				<PuzzleReview
+					item={current}
+					puzzle={fresh ?? current!.puzzle}
+					{busy}
+					record={fresh ? recordFresh : record}
+					hasNext={Boolean(fresh || summary?.items.length)}
+					onNext={fresh ? startFresh : start}
+					onHome={home}
+					onSuspend={() => current && toggle(current)}
+				/>
+			{/key}
+		</div>
 	{/if}
 </div>
 
@@ -776,7 +802,54 @@
 		border-radius: 10px;
 		margin-top: 12px;
 	}
+	.suspend,
+	.daily-counts {
+		display: none;
+	}
 	@media (max-width: 760px) {
+		.puzzle {
+			margin-inline: -12px;
+		}
+		.desktop-progress {
+			display: none;
+		}
+		.playing header {
+			padding: 0;
+		}
+		.playing .brand,
+		.suspend {
+			display: block;
+			min-height: 44px;
+			margin: 0;
+		}
+		.playing .brand {
+			font-size: 17px;
+		}
+		.suspend {
+			background: none;
+			color: #80432d;
+			font-size: 14px;
+			padding: 0;
+		}
+		.daily-counts {
+			display: flex;
+			justify-content: space-between;
+			gap: 8px;
+			padding: 10px 12px;
+			margin: 0 -12px;
+			background: #eaf4ef;
+			color: #115c4a;
+			font-size: 14px;
+		}
+		.daily-counts div:last-child {
+			text-align: right;
+		}
+		.daily-counts span {
+			display: block;
+			font-size: 12px;
+			color: #476057;
+			margin-top: 2px;
+		}
 		.review {
 			padding: 0 12px 20px;
 		}
@@ -786,9 +859,6 @@
 		.progress {
 			gap: 8px;
 			font-size: 12px;
-		}
-		.playing header {
-			padding: 12px 0;
 		}
 		main {
 			margin: 10px auto;

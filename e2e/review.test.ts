@@ -81,16 +81,42 @@ test.describe('on a phone', () => {
 		page
 	}) => {
 		const { reviews, button, move } = await setup(page);
+		const board = page.locator('cg-board');
+		const engine = page.getByRole('img', { name: /^White evaluation / });
+		await expect(button('Suspend puzzle')).toBeVisible();
+		await expect(
+			page.getByText('0 reviewed today').filter({ visible: true })
+		).toBeVisible();
+		await expect(page.getByText('1 first review · 0 retries')).toBeVisible();
+		await expect(
+			page.getByRole('link', { name: /Open on Lichess/ })
+		).toHaveAttribute('href', 'https://lichess.org/training/1XuvU');
+		await expect(page.getByText('Play a move on the board.')).toBeHidden();
+		await expect(button('Flip board')).toBeHidden();
+		await expect(engine).toBeHidden();
+		await expect
+			.poll(async () => (await board.boundingBox())?.width)
+			.toBeGreaterThanOrEqual(384);
+		await button('Show solution').click();
+		await expect(engine).toBeVisible();
+		await expect(
+			page.getByText('1 reviewed today').filter({ visible: true })
+		).toBeVisible();
+		expect((await board.boundingBox())!.width).toBeLessThan(350);
+		expect((await engine.boundingBox())!.x).toBeGreaterThanOrEqual(0);
+		await expect(button('Rxd3')).toHaveAttribute('aria-current', 'step');
 		await button('Flip board').click();
 		await expect(page.locator('.orientation-black')).toBeVisible();
 		await button('Flip board').click();
-		await button('Show solution').click();
-		await expect(button('Rxd3')).toHaveAttribute('aria-current', 'step');
 		await button('Previous move').click();
 		await expect(button('Qd3')).toHaveAttribute('aria-current', 'step');
 		await button('Practice again').click();
+		await expect(engine).toBeHidden();
+		await expect
+			.poll(async () => (await board.boundingBox())?.width)
+			.toBeGreaterThanOrEqual(384);
 		await move('e3h3');
-		await expect(button('Qd3')).toBeEnabled();
+		await expect(page.getByText('Keep going')).toBeVisible();
 		await move('h3d3');
 		await expect(page.getByText('Practice complete')).toBeVisible();
 		expect(

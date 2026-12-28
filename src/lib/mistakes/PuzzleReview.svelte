@@ -272,7 +272,7 @@
 </script>
 
 <svelte:window onkeydown={keyboard} />
-<div class="workspace">
+<div class="workspace" class:finished class:solving={!finished && !history}>
 	<div class="surface">
 		<TrainerBoard
 			positionFen={position.fen}
@@ -313,7 +313,10 @@
 				<a
 					href={'https://lichess.org/training/' + puzzle.id}
 					target="_blank"
-					rel="noreferrer">Puzzle #{puzzle.id} ↗</a
+					rel="noreferrer"
+					><span class="puzzle-id">Puzzle #{puzzle.id}</span><span
+						class="open-lichess">Open on Lichess</span
+					> ↗</a
 				>
 				<span>Rating <b>{puzzle.rating}</b></span>
 			</div>
@@ -341,7 +344,15 @@
 				</div>
 				<div>
 					<h1 id="page-title">{heading}</h1>
-					<p>{detail}</p>
+					<p
+						class:hint={!finished &&
+							!history &&
+							!failed &&
+							!reached &&
+							!retrying}
+					>
+						{detail}
+					</p>
 				</div>
 			</div>
 			<div class="notation">
@@ -773,11 +784,34 @@
 		min-width: 190px;
 		text-align: center;
 	}
+	.open-lichess {
+		display: none;
+	}
 	@media (max-width: 760px) {
+		.surface {
+			margin-left: 0;
+		}
+		.finished .surface {
+			margin-left: 45px;
+		}
+		.evaluation {
+			width: 40px;
+		}
+		.solving .notation,
+		.solving nav,
+		.links,
+		.hint,
+		.puzzle-id,
+		.meta > span {
+			display: none;
+		}
+		.open-lichess {
+			display: inline;
+		}
 		.workspace {
 			grid-template-columns: minmax(0, 1fr);
 			width: min(100%, 520px);
-			margin: 12px auto;
+			margin: 0 auto 12px;
 			gap: 10px;
 		}
 		aside {
@@ -795,8 +829,14 @@
 			grid-column: 1/-1;
 		}
 		.meta {
-			padding: 9px 14px;
+			order: 1;
+			justify-content: center;
+			border: none;
+			padding: 0;
 			font-size: 13px;
+		}
+		.meta a {
+			padding: 12px;
 		}
 		.feedback {
 			min-height: 0;
