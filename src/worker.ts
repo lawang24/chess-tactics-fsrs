@@ -108,33 +108,260 @@ async function write(db: D1Database, account: string, request: Request) {
 	return reply({ revision: deck.revision + 1 });
 }
 
+const lifetime = 90 * 86400;
+const sessionName = '__Host-chess-session';
+const flowName = '__Host-chess-flow';
+const client = 'chessanki';
+const encoder = new TextEncoder();
+
+function cookie(request: Request, name: string) {
+	return request.headers
+		.get('Cookie')
+		?.split(';')
+		.map((s) => s.trim())
+		.find((s) => s.startsWith(name + '='))
+		?.slice(name.length + 1);
+}
+
+function setCookie(
+	response: Response,
+	name: string,
+	value: string,
+	seconds: number
+) {
+	response.headers.append(
+		'Set-Cookie',
+		name +
+			'=' +
+			value +
+			'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=' +
+			seconds
+	);
+	return response;
+}
+
+function encode(bytes: Uint8Array) {
+	return btoa(String.fromCharCode(...bytes))
+		.replaceAll('+', '-')
+		.replaceAll('/', '_')
+		.replace(/=+$/, '');
+}
+async function digest(value: string) {
+	return encode(
+		new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)))
+	);
+}
+function randomSecret() {
+	return encode(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+// The random cookie supplies the encryption key. D1 alone can't recover a token.
+function sessionKey(secret: string) {
+	return crypto.subtle.importKey(
+		'jwk',
+		{ kty: 'oct', k: secret },
+		'AES-GCM',
+		false,
+		['encrypt', 'decrypt']
+	);
+}
+function lichess(path: string, init: RequestInit) {
+	const headers = new Headers(init.headers);
+	headers.set('User-Agent', client + '/1.0');
+	return fetch('https://lichess.org' + path, {
+		...init,
+		headers,
+		redirect: 'manual'
+	});
+}
+function failure(upstream: Response) {
+	const response = reply({}, upstream.status === 429 ? 429 : 502);
+	const retry = upstream.headers.get('Retry-After');
+	if (retry) response.headers.set('Retry-After', retry);
+	return response;
+}
+
+async function login(request: Request, db: D1Database, oldId: string) {
+	const {
+		code,
+		state,
+		redirect
+	}: { code?: string; state?: string; redirect: string } = await request.json();
+	const origin = new URL(request.url).origin;
+	if (
+		redirect !== origin + '/' &&
+		!/^http:\/\/(localhost|127\.0\.0\.1):\d+\/$/.test(redirect)
+	)
+		return reply({}, 400);
+	const params = { client_id: client, redirect_uri: redirect };
+	if (code === undefined) {
+		const verifier = randomSecret();
+		const nonce = crypto.randomUUID();
+		const query = new URLSearchParams({
+			...params,
+			state: nonce,
+			scope: 'puzzle:read puzzle:write',
+			response_type: 'code',
+			code_challenge_method: 'S256',
+			code_challenge: await digest(verifier)
+		});
+		return setCookie(
+			reply({ url: 'https://lichess.org/oauth?' + query }),
+			flowName,
+			nonce + '.' + verifier,
+			600
+		);
+	}
+	const [nonce, verifier] = cookie(request, flowName)?.split('.') ?? [];
+	if (!code || !verifier || !state || state !== nonce) return reply({}, 400);
+	const exchange = await lichess('/api/token', {
+		method: 'POST',
+		body: new URLSearchParams({
+			...params,
+			grant_type: 'authorization_code',
+			code,
+			code_verifier: verifier
+		})
+	});
+	if (!exchange.ok) return failure(exchange);
+	const {
+		access_token: token,
+		scope,
+		expires_in
+	}: {
+		access_token: string;
+		scope?: string;
+		expires_in?: number;
+	} = await exchange.json();
+	if (!token) return reply({}, 502);
+	const profile = await lichess('/api/account', {
+		headers: { Authorization: 'Bearer ' + token }
+	});
+	if (!profile.ok) return failure(profile);
+	const { id: account }: { id: string } = await profile.json();
+	if (!account || typeof account !== 'string') return reply({}, 502);
+	const canWrite =
+		scope === undefined || scope.split(' ').includes('puzzle:write');
+	const seconds = Math.min(lifetime, expires_in ?? lifetime);
+	const secret = randomSecret();
+	const iv = crypto.getRandomValues(new Uint8Array(12));
+	const encrypted = await crypto.subtle.encrypt(
+		{ name: 'AES-GCM', iv, additionalData: encoder.encode(account) },
+		await sessionKey(secret),
+		encoder.encode(token)
+	);
+	await db.batch([
+		db
+			.prepare('DELETE FROM sessions WHERE expires <= ? OR id = ?')
+			.bind(Date.now(), oldId),
+		db
+			.prepare(
+				'INSERT INTO sessions(id,token,iv,account,can_write,expires) VALUES(?,?,?,?,?,?)'
+			)
+			.bind(
+				await digest(secret),
+				encrypted,
+				iv.buffer,
+				account,
+				Number(canWrite),
+				Date.now() + seconds * 1000
+			)
+	]);
+	const response = setCookie(reply({ account, canWrite }), flowName, '', 0);
+	return setCookie(response, sessionName, secret, seconds);
+}
+
+interface Session {
+	account: string;
+	can_write: number;
+	token: number[];
+	iv: number[];
+}
+
+async function handle(request: Request, db: D1Database) {
+	const url = new URL(request.url);
+	const path = url.pathname;
+	const method = request.method;
+	// Require a non-simple request and never grant cross-origin preflights.
+	if (
+		request.headers.get('X-Chess-App') !== '1' ||
+		(request.headers.has('Origin') &&
+			request.headers.get('Origin') !== url.origin)
+	)
+		return reply({}, 403);
+	const secret = cookie(request, sessionName);
+	const id = secret ? await digest(secret) : '';
+	if (path === '/api/login' && method === 'POST') return login(request, db, id);
+	async function logout(status: number) {
+		if (id) await db.prepare('DELETE FROM sessions WHERE id=?').bind(id).run();
+		return setCookie(reply({}, status), sessionName, '', 0);
+	}
+	if (path === '/api/session' && method === 'DELETE') return logout(200);
+	const session =
+		secret &&
+		(await db
+			.prepare(
+				'SELECT account,can_write,token,iv FROM sessions WHERE id=? AND expires>?'
+			)
+			.bind(id, Date.now())
+			.first<Session>());
+	if (path === '/api/session' && method === 'GET')
+		return reply(
+			session
+				? { account: session.account, canWrite: !!session.can_write }
+				: null
+		);
+	if (!secret || !session) return reply({}, 401);
+	const { account } = session;
+	if (request.headers.get('X-Chess-Account') !== account) return reply({}, 401);
+	if (path === '/api/deck') {
+		if (method === 'GET') return read(db, account);
+		if (method === 'PATCH') return write(db, account, request);
+		return reply({}, 405);
+	}
+	const history = path === '/api/puzzle/activity' && method === 'GET';
+	const batch =
+		/^\/api\/puzzle\/batch\/[a-zA-Z0-9]+$/.test(path) &&
+		['GET', 'POST'].includes(method);
+	if (!history && !batch) return reply({}, 404);
+	if (method === 'POST' && !session.can_write) return reply({}, 403);
+	const plaintext = await crypto.subtle.decrypt(
+		{
+			name: 'AES-GCM',
+			iv: new Uint8Array(session.iv),
+			additionalData: encoder.encode(account)
+		},
+		await sessionKey(secret),
+		new Uint8Array(session.token)
+	);
+	const upstream = await lichess(path + url.search, {
+		method,
+		headers: {
+			Authorization: 'Bearer ' + new TextDecoder().decode(plaintext),
+			Accept: history ? 'application/x-ndjson' : 'application/json',
+			'Content-Type': 'application/json'
+		},
+		body: method === 'POST' ? request.body : undefined
+	});
+	if ([401, 403].includes(upstream.status)) return logout(401);
+	if (!upstream.ok) return failure(upstream);
+	return new Response(upstream.body, {
+		headers: {
+			'Content-Type': history ? 'application/x-ndjson' : 'application/json',
+			'Cache-Control': 'private, no-store'
+		}
+	});
+}
+
 export default {
 	async fetch(request: Request, { DB }: { DB: D1Database }) {
-		if (new URL(request.url).pathname !== '/api/deck') return reply({}, 404);
-		if (!['GET', 'PATCH'].includes(request.method)) return reply({}, 405);
-		const authorization = request.headers.get('Authorization');
-		if (!authorization?.startsWith('Bearer ')) return reply({}, 401);
 		try {
-			const profile = await fetch('https://lichess.org/api/account', {
-				headers: { Authorization: authorization },
-				redirect: 'manual'
-			});
-			if (!profile.ok)
-				return reply(
-					{},
-					[401, 403].includes(profile.status)
-						? 401
-						: profile.status === 429
-							? 429
-							: 502
-				);
-			const { id } = (await profile.json()) as { id: string };
-			if (!id || typeof id !== 'string') return reply({}, 502);
-			return request.method === 'GET'
-				? await read(DB, id)
-				: await write(DB, id, request);
+			return await handle(request, DB);
 		} catch {
-			return reply({ error: 'Could not reach your deck. Try again.' }, 503);
+			return reply(
+				{ error: 'Could not reach the chess service. Try again.' },
+				503
+			);
 		}
 	}
 };

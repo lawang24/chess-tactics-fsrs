@@ -1,4 +1,4 @@
-# Chess Tactics FSRS
+# ChessAnki
 
 Play rated puzzles on [Lichess](https://lichess.org) and practice the ones you miss. The [FSRS scheduler](https://github.com/open-spaced-repetition/ts-fsrs) uses your review history to decide when to show each puzzle again.
 
@@ -19,13 +19,17 @@ npm ci
 npm run dev
 ```
 
-Open the localhost URL printed by Vite and select **Connect Lichess**. Local development uses a simulated Cloudflare D1 database in `.cloudflare/local-d1`. The schema is created on first use. Restart Vite after editing the Worker.
+Open the localhost URL printed by Vite and select **Connect Lichess**. **Development and preview use the production deck on chessanki.app.** Sign in separately on localhost with the same Lichess account. Reviews, imports and suspensions update the live deck. The dev server forwards sign-in, deck and puzzle requests under `/api/` to the deployed Worker, which uses the production D1 database bound as `DB`.
+
+For isolated deck storage or local Worker changes, run `CHESS_LOCAL_DB=1 npm run dev`. This uses simulated D1 in `.cloudflare/local-d1` and still connects to real Lichess. Restart Vite after editing the Worker.
 
 ## Data and backups
 
-A Cloudflare Worker verifies your Lichess account and saves your deck in D1. The access token stays in the tab’s session storage and travels to the Worker for verification. Disconnecting clears the local session and keeps your deck. Loading and saving reviews requires an internet connection.
+A Cloudflare Worker verifies your Lichess account and saves your deck in D1. Sign in once per browser for up to 90 days. The Worker exchanges the OAuth code, stores the encrypted Lichess token in D1 and makes authenticated puzzle requests. A Secure, HTTP-only cookie holds the random session key. Disconnecting deletes that browser’s server session and keeps your deck. Clearing site data or revoking Lichess access also requires signing in again.
 
-Use **Deck & backup** to export or import JSON for the same account. Imports keep existing reviews and suspensions. If you used an earlier browser-only version, open it on the original browser and address to export your deck. **Import browser deck** can also read an existing IndexedDB deck when the app runs at that same address.
+Apply `migrations/0002_sessions.sql` to the existing D1 database before deploying the updated Worker and client together. Existing users need to reconnect once.
+
+Loading and saving reviews requires an internet connection. Use **Deck & backup** to export or import JSON for the same account. Imports keep existing reviews and suspensions. If you used an earlier browser-only version, open it on the original browser and address to export your deck. **Import browser deck** can also read an existing IndexedDB deck when the app runs at that same address.
 
 ## Development
 

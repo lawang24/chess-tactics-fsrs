@@ -1,13 +1,9 @@
+import { login } from './login';
 import { test, expect, type Page } from '@playwright/test';
 
 async function setup(page: Page) {
 	const reviews: boolean[] = [];
-	await page.addInitScript(() =>
-		sessionStorage.setItem(
-			'mistakes.access',
-			JSON.stringify({ token: 'mock-review' })
-		)
-	);
+	await login(page.request, 'review');
 	await page.route('**/api/deck', (route) => {
 		if (route.request().method() === 'PATCH') {
 			const card = route.request().postDataJSON().cards[0];
@@ -18,7 +14,7 @@ async function setup(page: Page) {
 			json: { account: 'review', synced: 0, revision: 0, cards: [], fresh: {} }
 		});
 	});
-	await page.route('https://lichess.org/api/puzzle/activity*', (route) =>
+	await page.route('**/api/puzzle/activity*', (route) =>
 		route.fulfill({
 			json: {
 				date: Date.now() - 86400000,
@@ -36,8 +32,9 @@ async function setup(page: Page) {
 		})
 	);
 	await page.goto('/');
-	const button = (name: string) => page.getByRole('button', { name });
-	await button('Review mistakes').click();
+	const button = (name: string) =>
+		page.getByRole('button', { name, exact: true });
+	await button('Review mistakes →').click();
 	const board = page.locator('cg-board');
 	await expect(board).toBeVisible();
 	async function move(uci: string) {
@@ -65,7 +62,7 @@ test('a miss, a retry and a replay only record one grade', async ({ page }) => {
 	await expect(button('Qd3')).toBeEnabled();
 	await page.keyboard.press('ArrowLeft');
 	await expect(button('Rh3')).toHaveAttribute('aria-current', 'step');
-	await button('Return to puzzle').click();
+	await button('Return to puzzle →').click();
 	await move('h3d3');
 	await expect(page.getByText('Practice complete')).toBeVisible();
 	await button('Replay').click();
@@ -101,4 +98,86 @@ test.describe('on a phone', () => {
 		).toBeLessThanOrEqual(390);
 		expect(reviews).toEqual([false]);
 	});
+});
+
+test('the last move stays on the board while saving and starting analysis', async ({
+	page
+}) => {
+	await page.setViewportSize({ width: 950, height: 800 });
+	const { button, move } = await setup(page);
+	const board = page.locator('cg-board');
+	const before = await board.boundingBox();
+	await move('e3h3');
+	await expect(button('Qd3')).toBeEnabled();
+	let release!: () => void;
+	const saving = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route('**/api/deck', async (route) => {
+		await saving;
+		await route.fallback();
+	});
+	const request = page.waitForRequest((r) => r.method() === 'PATCH');
+	await move('h3d3');
+	await request;
+	try {
+		await expect(board.locator('piece.black.queen')).toHaveCount(0, {
+			timeout: 1000
+		});
+	} finally {
+		release();
+	}
+	await expect(
+		page.getByRole('img', { name: /^White evaluation / })
+	).toBeVisible();
+	expect(await board.boundingBox()).toEqual(before);
+});
+
+test('Stockfish analyzes after solving and explores without grading again', async ({
+	page
+}) => {
+	const { reviews, button, move } = await setup(page);
+	const engine = page.getByRole('img', { name: /^White evaluation / });
+	await expect(engine).toHaveCount(0);
+	await move('e3h3');
+	await expect(button('Qd3')).toBeEnabled();
+	await move('h3d3');
+	await expect(engine).toBeVisible({ timeout: 10000 });
+	await expect(engine.locator('b')).toHaveText(/^[+−]?(M\d+|\d+\.\d{2})$/);
+	await expect(
+		page.getByRole('region', { name: 'Stockfish analysis' })
+	).toHaveCount(0);
+	await expect(
+		page.locator('cg-container svg:has(line[marker-end])')
+	).toBeVisible();
+	await button('First move').click();
+	await move('e3e2');
+	await expect(button('Return to solution')).toBeVisible();
+	await expect(engine).toBeVisible();
+	await button('Return to solution').click();
+	await expect(button('Rxd3')).toHaveAttribute('aria-current', 'step');
+	await button('Practice again').click();
+	await expect(engine).toHaveCount(0);
+	expect(reviews).toEqual([true]);
+});
+
+test('Stockfish warms before reveal and analyzes during playback', async ({
+	page
+}) => {
+	const workers: string[] = [];
+	page.on('worker', (worker) => {
+		if (worker.url().includes('stockfish')) workers.push(worker.url());
+	});
+	const { button } = await setup(page);
+	await expect.poll(() => workers.length).toBe(1);
+	await page.clock.install();
+	await page.clock.pauseAt(new Date(Date.now() + 1000));
+	await button('Show solution').click();
+	const engine = page.getByRole('img', { name: /^White evaluation / });
+	await expect(engine).toBeVisible();
+	await expect(button('Pause')).toBeVisible();
+	await page.clock.runFor(2200);
+	await expect(button('Rxd3')).toHaveAttribute('aria-current', 'step');
+	await expect(engine).toBeVisible();
+	expect(workers).toHaveLength(1);
 });

@@ -1,3 +1,4 @@
+import { login, app } from './login';
 import { expect, test } from '@playwright/test';
 
 const puzzles = [
@@ -30,7 +31,7 @@ for (const [puzzle, drag] of [
 			puzzle.id +
 			(drag ? ' by drag' : ' by click'),
 		async ({ page }) => {
-			const token = 'mock-' + puzzle.id + '-' + drag;
+			const code = puzzle.id + '-' + drag;
 			const date = Date.now() - 600000;
 			await page.route('https://lichess.org/**', async (route) => {
 				const url = new URL(route.request().url());
@@ -41,26 +42,24 @@ for (const [puzzle, drag] of [
 					expect(url.searchParams.get('code_challenge_method')).toBe('S256');
 					const location =
 						url.searchParams.get('redirect_uri') +
-						'?code=fake&state=' +
+						'?code=' +
+						code +
+						'&state=' +
 						url.searchParams.get('state');
 					return route.fulfill({ status: 302, headers: { location } });
 				}
-				if (url.pathname === '/api/token')
-					return route.fulfill({ json: { access_token: token } });
-				if (url.pathname === '/api/puzzle/activity') {
-					expect(route.request().headers().authorization).toBe(
-						'Bearer ' + token
-					);
-					return route.fulfill({
-						body: [
-							{ date, win: true, puzzle: { ...puzzle, id: 'won12' } },
-							{ date, win: false, puzzle }
-						]
-							.map((r) => JSON.stringify(r))
-							.join('\n')
-					});
-				}
 				return route.abort();
+			});
+			await page.route('**/api/puzzle/activity**', (route) => {
+				expect(route.request().headers().authorization).toBeUndefined();
+				return route.fulfill({
+					body: [
+						{ date, win: true, puzzle: { ...puzzle, id: 'won12' } },
+						{ date, win: false, puzzle }
+					]
+						.map((r) => JSON.stringify(r))
+						.join('\n')
+				});
 			});
 			await page.goto('/');
 			const button = (name: string) => page.getByRole('button', { name });
@@ -111,27 +110,25 @@ for (const [puzzle, drag] of [
 			}
 			await expect(page.getByRole('heading', { name: 'Solved' })).toBeVisible();
 			await button('Finish session').click();
-			await expect(page.getByText('0 due now')).toBeVisible();
+			await expect(page.getByText('Caught up for now.')).toBeVisible();
 			await page.reload();
 			await expect(
-				page.getByText('1 of 30 daily slots used.', { exact: false })
+				page.getByRole('heading', { name: '1 / 30 reviewed today' })
 			).toBeVisible();
 		}
 	);
 }
 
 test('D1 isolates accounts and rejects stale edits atomically', async ({
-	request
+	request,
+	playwright,
+	baseURL
 }) => {
 	const url = '/api/deck';
-	const headers = { Authorization: 'Bearer mock-alice' };
-	const bob = { Authorization: 'Bearer mock-bob' };
-	expect((await request.get(url)).status()).toBe(401);
-	expect(
-		(
-			await request.get(url, { headers: { Authorization: 'Bearer invalid' } })
-		).status()
-	).toBe(401);
+	expect((await request.get(url, { headers: app })).status()).toBe(401);
+	const headers = await login(request, 'alice');
+	const other = await playwright.request.newContext({ baseURL });
+	const bob = await login(other, 'bob');
 	const empty = await (await request.get(url, { headers })).json();
 	expect(empty.account).toBe('alice');
 	const item = {
@@ -142,7 +139,7 @@ test('D1 isolates accounts and rejects stale edits atomically', async ({
 		missed: Date.now()
 	};
 	const data = { ...empty, cards: [item] };
-	expect((await request.patch(url, { headers: bob, data })).status()).toBe(400);
+	expect((await other.patch(url, { headers: bob, data })).status()).toBe(400);
 	expect((await request.patch(url, { headers, data })).status()).toBe(200);
 	expect(
 		(
@@ -164,16 +161,17 @@ test('D1 isolates accounts and rejects stale edits atomically', async ({
 	const saved = await (await request.get(url, { headers })).json();
 	expect(saved.revision).toBe(2);
 	expect(saved.cards).toEqual([{ ...item, suspended: updates[0].ok() }]);
-	expect(
-		(await (await request.get(url, { headers: bob })).json()).cards
-	).toEqual([]);
+	expect((await (await other.get(url, { headers: bob })).json()).cards).toEqual(
+		[]
+	);
+	await other.dispose();
 });
 
 test('imports a browser deck and keeps it in a fresh browser context', async ({
 	page,
 	browser
 }) => {
-	const token = 'mock-migration';
+	await login(page.request, 'migration');
 	const account = 'migration';
 	const legacy = {
 		account,
@@ -195,9 +193,8 @@ test('imports a browser deck and keeps it in a fresh browser context', async ({
 	};
 	await page.goto('/');
 	await page.evaluate(
-		({ token, legacy }) =>
+		(legacy) =>
 			new Promise<void>((resolve, reject) => {
-				sessionStorage.setItem('mistakes.access', JSON.stringify({ token }));
 				const open = indexedDB.open('chess-tactics-local', 1);
 				open.onupgradeneeded = () => open.result.createObjectStore('decks');
 				open.onsuccess = () => {
@@ -210,9 +207,9 @@ test('imports a browser deck and keeps it in a fresh browser context', async ({
 					tx.onerror = () => reject(tx.error);
 				};
 			}),
-		{ token, legacy }
+		legacy
 	);
-	await page.route('https://lichess.org/api/puzzle/activity**', (route) =>
+	await page.route('**/api/puzzle/activity**', (route) =>
 		route.fulfill({ body: '' })
 	);
 	await page.reload();
@@ -223,12 +220,8 @@ test('imports a browser deck and keeps it in a fresh browser context', async ({
 	).toBeVisible();
 	const second = await browser.newPage();
 	try {
-		await second.addInitScript(
-			(token) =>
-				sessionStorage.setItem('mistakes.access', JSON.stringify({ token })),
-			token
-		);
-		await second.route('https://lichess.org/api/puzzle/activity**', (route) =>
+		await login(second.request, 'migration');
+		await second.route('**/api/puzzle/activity**', (route) =>
 			route.fulfill({ body: '' })
 		);
 		await second.goto(page.url());

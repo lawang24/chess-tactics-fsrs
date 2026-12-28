@@ -101,12 +101,13 @@ export function today(deck: Deck, now: number) {
 	const active = deck.cards
 		.filter((item) => !item.suspended)
 		.sort((a, b) => a.card.due.localeCompare(b.card.due));
-	let slots = Math.max(0, limit - done);
+	const slots = Math.max(0, limit - done);
+	let firstReviews = 0;
 	const due = active.filter((item) => Date.parse(item.card.due) <= now);
 	const items = due.filter((item) => {
 		if (reviewed(item)) return true;
-		if (!slots) return false;
-		slots--;
+		if (firstReviews >= slots) return false;
+		firstReviews++;
 		return true;
 	});
 	const next = active.find(
@@ -115,6 +116,8 @@ export function today(deck: Deck, now: number) {
 	)?.card.due;
 	return {
 		items,
+		firstReviews,
+		retries: items.length - firstReviews,
 		done,
 		next,
 		waiting: due.length - items.length,

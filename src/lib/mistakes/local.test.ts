@@ -66,10 +66,21 @@ describe('mistake deck', () => {
 			})),
 			now
 		);
-		expect(today(deck, now).items).toHaveLength(30);
+		expect(today(deck, now)).toMatchObject({ firstReviews: 30, retries: 0 });
+		const mixed = {
+			...deck,
+			cards: deck.cards.map((c, i) => (i < 16 ? grade(c, i === 15, now) : c))
+		};
+		expect(today(mixed, now + 300000)).toMatchObject({
+			done: 16,
+			firstReviews: 14,
+			retries: 15,
+			waiting: 5
+		});
 		deck.cards = deck.cards.map((c, i) => (i < 30 ? grade(c, false, now) : c));
 		const result = today(deck, now + 600000);
 		expect(result.done).toBe(30);
+		expect(result.retries).toBe(30);
 		expect(result.waiting).toBe(5);
 		expect(result.items).toHaveLength(30);
 	});

@@ -1,9 +1,13 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { warmStockfish } from '$lib/mistakes/stockfish';
 	import Mistakes from '$lib/mistakes/Mistakes.svelte';
+
+	onMount(warmStockfish);
 </script>
 
 <svelte:head>
-	<title>Chess Tactics FSRS</title>
+	<title>ChessAnki</title>
 	<meta
 		name="description"
 		content="Review missed Lichess puzzles with spaced repetition."

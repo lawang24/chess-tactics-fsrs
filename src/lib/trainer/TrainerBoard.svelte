@@ -11,6 +11,18 @@
 	export let orientation: Color;
 	export let lastMove: Key[] | undefined = undefined;
 	export let enabled = false;
+	export let suggestion = '';
+	$: board?.setAutoShapes(
+		suggestion
+			? [
+					{
+						orig: suggestion.slice(0, 2) as Key,
+						dest: suggestion.slice(2, 4) as Key,
+						brush: 'green'
+					}
+				]
+			: []
+	);
 
 	export let syncKey = 0;
 	export let onMove: (orig: Key, dest: Key) => void = () => {};

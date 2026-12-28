@@ -15,7 +15,31 @@ export async function localWorker(test = false) {
 		d1Persist: test ? false : '.cloudflare/local-d1',
 		...(test
 			? {
-					outboundService: (req) => {
+					outboundService: async (req) => {
+						if (req.url === 'https://lichess.org/api/token') {
+							const params = new URLSearchParams(await req.text());
+							if (!params.get('code_verifier'))
+								return new Response(null, { status: 400 });
+							return Response.json({
+								access_token: 'mock-' + params.get('code'),
+								scope: 'puzzle:read puzzle:write'
+							});
+						}
+						if (
+							req.headers.get('Authorization')?.startsWith('Bearer mock-') &&
+							req.url.startsWith('https://lichess.org/api/puzzle/')
+						) {
+							if (req.headers.get('Authorization') === 'Bearer mock-revoked')
+								return new Response(null, { status: 401 });
+							if (req.method === 'POST' && req.url.includes('/batch/')) {
+								const { solutions }: { solutions: unknown[] } = JSON.parse(
+									await req.text()
+								);
+								return Response.json({ rounds: solutions });
+							}
+							return new Response('');
+						}
+
 						const token = req.headers
 							.get('Authorization')
 							?.match(/^Bearer mock-([\w-]+)$/);
@@ -28,42 +52,87 @@ export async function localWorker(test = false) {
 	};
 	const mf = new Miniflare(convertV4MiniflareOptions(options));
 	const db = await mf.getD1Database('DB');
-	const schema = readFileSync('migrations/0001_decks.sql', 'utf8');
-	if (
-		!(await db
-			.prepare("SELECT 1 FROM sqlite_master WHERE name='decks'")
-			.first())
-	) {
-		await db.batch(
-			schema
-				.split(';')
-				.filter((s) => s.trim())
-				.map((s) => db.prepare(s))
-		);
+	for (const [file, table] of [
+		['0001_decks', 'decks'],
+		['0002_sessions', 'sessions']
+	]) {
+		const schema = readFileSync('migrations/' + file + '.sql', 'utf8');
+		if (
+			!(await db
+				.prepare('SELECT 1 FROM sqlite_master WHERE name=?')
+				.bind(table)
+				.first())
+		) {
+			await db.batch(
+				schema
+					.split(';')
+					.filter((s) => s.trim())
+					.map((s) => db.prepare(s))
+			);
+		}
 	}
 	return mf;
 }
 
 export async function mountWorker(server: ViteDevServer | PreviewServer) {
-	const mf = await localWorker(process.env.CHESS_E2E === '1');
-	server.httpServer?.once('close', () => void mf.dispose());
+	const test = process.env.CHESS_E2E === '1';
+	const mf =
+		test || process.env.CHESS_LOCAL_DB === '1' ? await localWorker(test) : null;
+	if (mf) server.httpServer?.once('close', () => void mf.dispose());
+	else
+		server.config.logger.info(
+			'Deck API: https://chessanki.app (production reads and writes)'
+		);
 	server.middlewares.use(async (req, res, next) => {
-		if (req.url?.split('?')[0] !== '/api/deck') return next();
+		if (!req.url?.startsWith('/api/')) return next();
 		try {
-			const request = await getRequest({
-				request: req,
-				base: 'http://localhost'
-			});
-			const response = await mf.dispatchFetch(request.url, {
+			const base = 'http://' + req.headers.host;
+			const request = await getRequest({ request: req, base });
+			const origin = request.headers.get('origin');
+			if (
+				(origin && origin !== base) ||
+				request.headers.get('x-chess-app') !== '1'
+			) {
+				res.writeHead(403).end();
+				return;
+			}
+			const headers = new Headers();
+			for (const name of ['content-type', 'x-chess-app', 'x-chess-account']) {
+				const value = request.headers.get(name);
+				if (value) headers.set(name, value);
+			}
+			// Forward only this app's two cookies to the fixed production origin.
+			const cookies = request.headers
+				.get('cookie')
+				?.split(';')
+				.map((s) => s.trim())
+				.filter((s) => /^__Host-chess-(flow|session)=/.test(s));
+			if (cookies?.length) headers.set('Cookie', cookies.join('; '));
+			const init = {
 				method: request.method,
-				headers: Object.fromEntries(request.headers),
+				headers: Object.fromEntries(headers),
 				body: request.body ? await request.text() : undefined
-			});
+			};
+			const response = mf
+				? await mf.dispatchFetch(request.url, init)
+				: await fetch('https://chessanki.app' + req.url, {
+						...init,
+						redirect: 'error'
+					});
+			const outgoing = new Headers({ 'Cache-Control': 'private, no-store' });
+			for (const name of ['content-type', 'retry-after']) {
+				const value = response.headers.get(name);
+				if (value) outgoing.set(name, value);
+			}
+			for (const value of response.headers.getSetCookie()) {
+				if (/^__Host-chess-(flow|session)=/.test(value))
+					outgoing.append('Set-Cookie', value);
+			}
 			await setResponse(
 				res,
 				new Response(await response.text(), {
 					status: response.status,
-					headers: Object.fromEntries(response.headers)
+					headers: outgoing
 				})
 			);
 		} catch (error) {

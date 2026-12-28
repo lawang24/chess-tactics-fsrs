@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
+	import { analyze, type EngineLine } from './stockfish';
+	import license from 'stockfish/Copying.txt?url';
 	import { Chess } from 'chess.js';
 	import type { Key } from 'chessground/types';
 	import TrainerBoard from '$lib/trainer/TrainerBoard.svelte';
@@ -38,10 +40,27 @@
 	let timer: ReturnType<typeof setTimeout>;
 	let syncKey = 0;
 	let destroyed = false;
-	$: position = preview ?? positions[cursor];
+	let variation: typeof positions | null = null;
+	let lines: EngineLine[] = [];
+	let status = '';
+	let stop: (() => void) | undefined;
+	function evaluate(fen: string | null) {
+		stop?.();
+		lines = [];
+		stop = fen
+			? analyze(fen, (results, label) => {
+					lines = results;
+					status = label;
+				})
+			: undefined;
+	}
+	$: path = variation ?? positions;
+	$: end = variation ? variation.length - 1 : reached;
+	$: position = preview ?? path[cursor];
+	$: evaluate(finished ? position.fen : null);
 	$: history = cursor < reached && !finished;
 	$: locked = busy || pending || !!preview || !!promotion;
-	$: enabled = !locked && !finished && !history;
+	$: enabled = !locked && !playing && !history;
 	$: lastMove = position.uci
 		? [position.uci.slice(0, 2) as Key, position.uci.slice(2, 4) as Key]
 		: undefined;
@@ -89,6 +108,7 @@
 							? 'Correct so far. Find the next move.'
 							: 'Find the best continuation.';
 	onDestroy(() => {
+		stop?.();
 		destroyed = true;
 		clearTimeout(timer);
 	});
@@ -97,23 +117,29 @@
 		if (locked) return;
 		clearTimeout(timer);
 		playing = false;
-		cursor = Math.max(0, Math.min(to, reached));
+		cursor = Math.max(0, Math.min(to, end));
 	}
 	function autoplay() {
 		if (playing) {
 			seek(cursor);
 			return;
 		}
-		if (cursor === reached) cursor = 0;
+		if (cursor === end) cursor = 0;
 		playing = true;
 		function advance() {
 			cursor++;
-			if (cursor === reached) playing = false;
+			if (cursor === end) playing = false;
 			else timer = setTimeout(advance, 850);
 		}
 		timer = setTimeout(advance, 450);
 	}
+	function returnToSolution() {
+		seek(reached);
+		variation = null;
+		cursor = reached;
+	}
 	function practice() {
+		variation = null;
 		seek(0);
 		finished = false;
 		reached = 0;
@@ -141,7 +167,7 @@
 	}
 	async function move(uci: string) {
 		if (!enabled) return;
-		const fen = positions[reached].fen;
+		const fen = position.fen;
 		const legal = new Chess(fen)
 			.moves({ verbose: true })
 			.filter((m) => m.lan.startsWith(uci));
@@ -152,6 +178,11 @@
 		if (legal.length > 1) {
 			promotion = uci;
 			syncKey++;
+			return;
+		}
+		if (finished) {
+			variation = [...path.slice(0, cursor + 1), applyUciMove(fen, uci)];
+			cursor++;
 			return;
 		}
 		failed = '';
@@ -171,9 +202,14 @@
 			return;
 		}
 		if (result.solved === true) {
-			if (!(await saveOnce(true))) return;
-			// A different legal mate also wins. Show the line actually played.
-			positions[reached + 1] = applyUciMove(fen, uci);
+			// Keep the move Chessground just played visible while the grade saves.
+			preview = applyUciMove(fen, uci);
+			if (!(await saveOnce(true))) {
+				preview = null;
+				return;
+			}
+			positions[reached + 1] = preview;
+			preview = null;
 			reached++;
 			cursor = reached;
 			finished = true;
@@ -213,7 +249,7 @@
 				seek(0);
 				break;
 			case 'End':
-				seek(reached);
+				seek(end);
 				break;
 			case 'f':
 			case 'F':
@@ -240,12 +276,26 @@
 	<div class="surface">
 		<TrainerBoard
 			positionFen={position.fen}
+			suggestion={lines[0]?.move ?? ''}
 			orientation={black !== flipped ? 'black' : 'white'}
 			{syncKey}
 			{enabled}
 			{lastMove}
 			onMove={(from, to) => void move(from + to)}
 		/>
+		{#if lines[0]}
+			<div
+				class="evaluation"
+				role="img"
+				title={'Stockfish 19 Lite · ' + status}
+				class:advantageBlack={lines[0].white < 50}
+				class:reverse={black !== flipped}
+				aria-label={'White evaluation ' + lines[0].score}
+			>
+				<div style:height={lines[0].white + '%'}></div>
+				<b>{lines[0].score}</b>
+			</div>
+		{/if}
 		{#if promotion}
 			<div class="promotion">
 				<b>Promote to</b>
@@ -295,11 +345,13 @@
 				</div>
 			</div>
 			<div class="notation">
-				<div class="label">{finished ? 'Solution' : 'Moves'}</div>
+				<div class="label">
+					{variation ? 'Variation' : finished ? 'Solution' : 'Moves'}
+				</div>
 				<div class="line">
 					{#if !reached}<span class="empty">Play a move on the board.</span
 						>{/if}
-					{#each positions.slice(1, reached + 1) as step, i (i)}
+					{#each path.slice(1, end + 1) as step, i (i)}
 						{@const offset = i + Number(black)}
 						{#if offset % 2 === 0 || !i}<span class="number"
 								>{first + Math.floor(offset / 2)}{offset % 2 ? '…' : '.'}</span
@@ -319,10 +371,10 @@
 						aria-label={title}
 						title={title + ' (' + ['Home', '←', '→', 'End', 'F'][i] + ')'}
 						disabled={locked ||
-							(i < 2 ? cursor === 0 : i < 4 && cursor === reached)}
+							(i < 2 ? cursor === 0 : i < 4 && cursor === end)}
 						onclick={() => {
 							if (i === 4) flipped = !flipped;
-							else seek([0, cursor - 1, cursor + 1, reached][i]);
+							else seek([0, cursor - 1, cursor + 1, end][i]);
 						}}
 					>
 						<svg
@@ -354,15 +406,20 @@
 					<button class="primary" disabled={busy} onclick={onNext}
 						>{hasNext ? 'Next puzzle →' : 'Finish session'}</button
 					>
+					{#if variation}
+						<button disabled={locked} onclick={returnToSolution}
+							>Return to solution</button
+						>
+					{/if}
 					<div class="pair">
-						<button onclick={autoplay}
+						<button disabled={locked} onclick={autoplay}
 							>{playing
 								? 'Pause'
-								: cursor === reached
+								: cursor === end
 									? 'Replay'
 									: 'Play moves'}</button
 						>
-						<button onclick={practice}>Practice again</button>
+						<button disabled={locked} onclick={practice}>Practice again</button>
 					</div>
 				{:else if history}<button class="primary" onclick={() => seek(reached)}
 						>Return to puzzle →</button
@@ -388,11 +445,15 @@
 							>{theme.replace(/([A-Z0-9])/g, ' $1')}</span
 						>{/each}
 				</div>
-				<a
-					href={'https://lichess.org/analysis/standard/' +
-						position.fen.replaceAll(' ', '_')}
-					target="_blank"
-					rel="noreferrer">Analyze this position ↗</a
+				<small
+					>Stockfish 19 Lite ·
+					<a
+						href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2"
+						target="_blank"
+						rel="noreferrer">Source</a
+					>
+					· <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Vite asset URL for the bundled license -->
+					<a href={license} download="Stockfish-GPLv3.txt">GPLv3</a></small
 				>
 			</div>
 		{/if}
@@ -409,7 +470,45 @@
 </div>
 
 <style>
+	.evaluation {
+		position: absolute;
+		right: calc(100% + 5px);
+		top: 0;
+		bottom: 0;
+		width: 42px;
+		display: flex;
+		align-items: end;
+		background: #263732;
+		border: 1px solid #99aca5;
+		border-radius: 5px;
+		overflow: hidden;
+	}
+	.evaluation.reverse {
+		align-items: start;
+	}
+	.evaluation div {
+		background: white;
+		width: 100%;
+		transition: height 0.2s;
+	}
+	.evaluation b {
+		position: absolute;
+		inset-inline: 0;
+		bottom: 6px;
+		text-align: center;
+		font: 700 11px/1.2 system-ui;
+		font-variant-numeric: tabular-nums;
+	}
+	.evaluation.advantageBlack b {
+		color: white;
+	}
+	.evaluation.reverse:not(.advantageBlack) b,
+	.evaluation.advantageBlack:not(.reverse) b {
+		top: 6px;
+		bottom: auto;
+	}
 	.workspace {
+		container-type: inline-size;
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) clamp(306px, 29vw, 360px);
 		width: min(100%, calc(100dvh - 110px + clamp(306px, 29vw, 360px) + 24px));
@@ -420,6 +519,8 @@
 	.surface {
 		position: relative;
 		min-width: 0;
+		/* Reserve any space the evaluation bar needs beyond the page gutter. */
+		margin-left: max(0px, 55px - (100vw - 100cqw) / 2);
 	}
 	aside {
 		display: grid;

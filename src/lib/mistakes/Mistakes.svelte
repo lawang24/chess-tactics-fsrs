@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { cooldown } from './rateLimit';
 	import { onMount } from 'svelte';
 	import PuzzleReview from './PuzzleReview.svelte';
 	import {
@@ -7,6 +8,7 @@
 		type Activity,
 		activity,
 		authorize,
+		SessionExpired,
 		connect,
 		disconnect
 	} from './lichess';
@@ -38,37 +40,74 @@
 	let angle = 'mix';
 	let sessionIndex = 0;
 	let lastSync = 0;
+	let until = 0;
+	let retrySync = false;
+	$: remaining = Math.max(0, Math.ceil((until - now) / 1000));
+	function paused() {
+		const limit = cooldown();
+		if (!limit) return false;
+		until = limit.until;
+		error ||= limit.message;
+		return true;
+	}
 	$: summary = deck ? today(deck, now) : null;
 
-	async function run(task: () => Promise<void>) {
-		if (busy) return;
+	function resetSession() {
+		session = null;
+		deck = null;
+		legacy = undefined;
+		current = fresh = null;
+		queued = rating = undefined;
+		message = undo = '';
+		screen = 'home';
+	}
+	async function run(task: () => Promise<void>, allowDuringCooldown = false) {
+		if (busy || (!allowDuringCooldown && paused())) return;
 		busy = true;
 		error = '';
 		try {
 			await task();
 		} catch (e) {
+			if (
+				e instanceof SessionExpired ||
+				(e instanceof Error && e.cause instanceof SessionExpired)
+			)
+				resetSession();
 			error = e instanceof Error ? e.message : 'Could not complete the action.';
 		} finally {
 			busy = false;
+			paused();
 			now = Date.now();
 		}
 	}
 
 	async function persist(next: Deck) {
 		if (!session || !deck) throw new Error('Please reconnect.');
-		deck = await save(session.token, deck, next);
+		deck = await save(session.account, deck, next);
 	}
-	async function sync(refresh = true) {
-		if (!deck || !session) return;
-		if (refresh) deck = await load(session.token);
+	async function sync() {
+		if (!session) return;
+		if (!deck) {
+			deck = await load(session.account);
+			legacy = await browserDeck(deck.account).catch(() => undefined);
+		} else deck = await load(session.account);
 		lastSync = Date.now();
 		const activities = await activity(
-			session.token,
+			session.account,
 			deck.synced ? deck.synced - 60000 : 0
 		);
 		const updated = merge(deck, activities, lastSync);
 		const added = updated.cards.length - deck.cards.length;
-		await persist(updated);
+		if (
+			activities.length ||
+			!deck.synced ||
+			Object.keys(updated.fresh).length !== Object.keys(deck.fresh).length
+		) {
+			await persist(updated);
+		} else {
+			// Keep the new cursor in memory until the next deck write.
+			deck = updated;
+		}
 		message = added
 			? 'Imported ' +
 				added +
@@ -77,23 +116,33 @@
 			: 'Up to date.';
 	}
 
+	async function initialize() {
+		session = await authorize();
+		await sync();
+	}
+
 	onMount(() => {
-		void run(async () => {
-			session = await authorize();
-			if (!session) return;
-			deck = await load(session.token);
-			legacy = await browserDeck(deck.account).catch(() => undefined);
-			await sync(false);
+		void run(initialize).then(() => {
+			retrySync = !!until;
 		});
 		function preventLoss(e: BeforeUnloadEvent) {
 			if (busy && screen === 'board') e.preventDefault();
 		}
 		window.addEventListener('beforeunload', preventLoss);
-		const timer = setInterval(() => (now = Date.now()), 10000);
+		const timer = setInterval(() => {
+			now = Date.now();
+			if (until && now >= until) {
+				until = 0;
+				if (retrySync && screen === 'home') {
+					retrySync = false;
+					void run(initialize);
+				}
+			}
+		}, 1000);
 		function focus() {
 			now = Date.now();
-			if (screen === 'home' && session && now - lastSync >= 15000)
-				void run(() => sync());
+			if (screen === 'home' && session && now - lastSync >= 60000)
+				void run(sync);
 		}
 		window.addEventListener('focus', focus);
 		return () => {
@@ -107,7 +156,7 @@
 		void run(async () => {
 			if (!session) return;
 			if (!queued) {
-				const data = await batch(session.token, angle, difficulty);
+				const data = await batch(session.account, angle, difficulty);
 				rating = data.glicko?.rating;
 				queued = data.puzzles[0];
 			}
@@ -129,7 +178,7 @@
 			const puzzle = fresh;
 			const date = Date.now();
 			try {
-				const data = await batch(session.token, angle, difficulty, {
+				const data = await batch(session.account, angle, difficulty, {
 					id: puzzle.id,
 					win
 				});
@@ -149,9 +198,11 @@
 				const updated = merge(deck, [{ puzzle, date, win }], date);
 				// This result says nothing about activity on other devices.
 				await persist({ ...updated, synced: deck.synced });
-			} catch {
+			} catch (e) {
+				if (e instanceof SessionExpired) throw e;
 				throw new Error(
-					'Lichess recorded the result. Return to Today and sync to update your deck.'
+					'Lichess recorded the result. Return to Today and sync to update your deck.',
+					{ cause: e }
 				);
 			}
 		});
@@ -226,7 +277,7 @@
 				{ type: 'application/json' }
 			)
 		);
-		a.download = 'mistakes-' + deck.account + '.json';
+		a.download = 'chessanki-mistakes-' + deck.account + '.json';
 		a.click();
 		setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 	}
@@ -252,7 +303,7 @@
 <div class="review" class:playing={screen === 'board'}>
 	<header>
 		<button class="brand" disabled={busy} onclick={home}
-			>♞ &nbsp; Tactics <span>/ Mistakes</span></button
+			>♞ &nbsp; ChessAnki</button
 		>
 		{#if fresh && summary}
 			<div class="progress">
@@ -268,7 +319,12 @@
 		{/if}
 	</header>
 	{#if error}<div class="notice" role="alert">
-			{error} <button onclick={() => void run(connect)}>Reconnect</button>
+			{error}
+			{#if remaining}
+				{retrySync ? 'Retrying sync in' : 'Try again in'} {remaining}s.
+			{:else if error.toLowerCase().includes('reconnect')}
+				<button onclick={() => void run(connect)}>Reconnect</button>
+			{/if}
 		</div>{/if}
 	{#if undo}<div class="notice" role="status">
 			Suspended #{undo}.
@@ -283,8 +339,15 @@
 				Solve rated Lichess puzzles here. FSRS brings missed positions back for
 				review.
 			</p>
-			<button class="primary" disabled={busy} onclick={() => void run(connect)}
-				>{busy ? 'Connecting…' : 'Connect Lichess →'}</button
+			<button
+				class="primary"
+				disabled={busy || !!remaining}
+				onclick={() => void run(session ? sync : connect)}
+				>{busy
+					? 'Connecting…'
+					: session
+						? 'Retry loading deck'
+						: 'Connect Lichess →'}</button
 			>
 			<p>
 				Puzzle read and write access lets us sync attempts and submit rated
@@ -294,7 +357,7 @@
 		</section>
 	{:else if screen === 'home'}
 		<main>
-			<div class="row">
+			<div class="row training-heading">
 				<div>
 					<small
 						>{deck.account} · {deck.synced
@@ -304,8 +367,8 @@
 					<h1 id="page-title">Today’s training</h1>
 				</div>
 				{#if session}<button
-						disabled={busy}
-						onclick={() => void run(() => sync())}
+						disabled={busy || !!remaining}
+						onclick={() => void run(sync)}
 						>{busy ? 'Syncing…' : 'Sync now'}</button
 					>
 				{:else}<button disabled={busy} onclick={() => void run(connect)}
@@ -315,22 +378,48 @@
 			<div class="cards">
 				<section>
 					<small>01 / FSRS reviews</small>
-					<h2>{summary.items.length} due now</h2>
-					<progress max={limit} value={summary.done}></progress>
-					<p>
-						{summary.done} of {limit} daily slots used. Same-day retries are extra.
-					</p>
-					{#if summary.waiting}<p>
-							{summary.waiting} more waiting until tomorrow.
-						</p>{/if}
-					{#if !summary.items.length}<p>
-							{summary.next
-								? 'Next review ' + time(summary.next)
-								: 'Caught up for now.'}
-						</p>{/if}
+					<h2>{summary.done} / {limit} <span>reviewed today</span></h2>
+					<progress
+						class="daily"
+						aria-label="Puzzles reviewed today"
+						max={limit}
+						value={summary.done}
+					></progress>
+					<div class="queue">
+						{#if summary.items.length}
+							<h3>
+								{summary.items.length}
+								{summary.items.length === 1 ? 'puzzle' : 'puzzles'} ready now
+							</h3>
+							<p>
+								{#if summary.firstReviews}
+									{summary.firstReviews} first {summary.firstReviews === 1
+										? 'review'
+										: 'reviews'} today
+								{/if}
+								{#if summary.firstReviews && summary.retries}
+									·
+								{/if}
+								{#if summary.retries}
+									{summary.retries}
+									{summary.retries === 1 ? 'retry' : 'retries'}
+								{/if}
+							</p>
+						{:else}
+							<h3>Caught up for now.</h3>
+							{#if summary.next}<p>Next review {time(summary.next)}</p>{/if}
+						{/if}
+					</div>
+					{#if summary.waiting}
+						<p class="waiting">
+							{summary.waiting} more {summary.waiting === 1
+								? 'puzzle'
+								: 'puzzles'} will unlock tomorrow.
+						</p>
+					{/if}
 					<button
 						class="primary"
-						disabled={busy || !summary.items.length}
+						disabled={busy || !!remaining || !summary.items.length}
 						onclick={start}>Review mistakes →</button
 					>
 				</section>
@@ -364,8 +453,10 @@
 						>
 					</div>
 					{#if session?.canWrite}
-						<button class="primary" disabled={busy} onclick={startFresh}
-							>Play rated puzzles →</button
+						<button
+							class="primary"
+							disabled={busy || !!remaining}
+							onclick={startFresh}>Play rated puzzles →</button
 						>
 					{:else}
 						<button
@@ -429,14 +520,11 @@
 				>
 				<button
 					disabled={busy}
-					onclick={() => {
-						disconnect();
-						legacy = undefined;
-						session = null;
-						deck = null;
-						message = '';
-						undo = '';
-					}}>Disconnect</button
+					onclick={() =>
+						void run(async () => {
+							await disconnect();
+							resetSession();
+						}, true)}>Disconnect</button
 				>
 			</details>
 		</main>
@@ -575,6 +663,39 @@
 		height: 10px;
 		accent-color: #147864;
 	}
+	h2 span {
+		color: inherit;
+		font-size: clamp(16px, 4vw, 20px);
+		letter-spacing: -0.5px;
+		white-space: nowrap;
+	}
+	.daily {
+		appearance: none;
+		height: 7px;
+		border: 0;
+		border-radius: 5px;
+		overflow: hidden;
+		background: #e2ebe8;
+	}
+	.daily::-webkit-progress-bar {
+		background: #e2ebe8;
+	}
+	.daily::-webkit-progress-value {
+		background: #1a7965;
+	}
+	.daily::-moz-progress-bar {
+		background: #1a7965;
+	}
+	.queue h3 {
+		margin: 10px 0 6px;
+		font-size: 19px;
+		letter-spacing: -0.35px;
+	}
+	.waiting {
+		border-top: 1px solid #e1e8e4;
+		padding-top: 14px;
+		font-size: 14px;
+	}
 	.filters {
 		display: flex;
 		gap: 12px;
@@ -678,8 +799,16 @@
 		.brand {
 			font-size: 14px;
 		}
-		.row {
+		.row:not(.training-heading) {
 			flex-wrap: wrap;
+		}
+		.training-heading button {
+			white-space: nowrap;
+			font-size: 14px;
+			padding: 12px;
+		}
+		.training-heading small {
+			overflow-wrap: anywhere;
 		}
 	}
 </style>

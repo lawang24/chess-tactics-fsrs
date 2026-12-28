@@ -1,15 +1,9 @@
+import { login } from './login';
 import { test, expect, type Page } from '@playwright/test';
 
 async function setup(page: Page, account: string) {
-	await page.addInitScript(
-		(token) =>
-			sessionStorage.setItem(
-				'mistakes.access',
-				JSON.stringify({ token, canWrite: true })
-			),
-		'mock-' + account
-	);
-	await page.route('https://lichess.org/api/puzzle/activity**', (route) =>
+	await login(page.request, account);
+	await page.route('**/api/puzzle/activity**', (route) =>
 		route.fulfill({ body: '' })
 	);
 	const entry = (id: string) => ({
@@ -24,9 +18,9 @@ async function setup(page: Page, account: string) {
 	});
 	const posts: unknown[] = [];
 	let gets = 0;
-	await page.route('https://lichess.org/api/puzzle/batch/**', (route) => {
+	await page.route('**/api/puzzle/batch/**', (route) => {
 		const req = route.request();
-		expect(req.headers().authorization).toBe('Bearer mock-' + account);
+		expect(req.headers().authorization).toBeUndefined();
 		if (req.method() === 'GET') {
 			gets++;
 			return route.fulfill({
