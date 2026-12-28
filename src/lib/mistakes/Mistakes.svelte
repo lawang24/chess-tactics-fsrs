@@ -24,28 +24,24 @@
 	} from './local';
 
 	let deck: Deck | null = null;
-	let limit = defaultReviewLimit;
-	let draftLimit: number | undefined = limit;
-
-	function reviewLimitKey(account: string) {
-		return 'chessanki:reviewLimit:' + account;
-	}
+	$: limit = deck?.reviewLimit ?? defaultReviewLimit;
+	let draftLimit: number | undefined = defaultReviewLimit;
 
 	function saveLimit(event: SubmitEvent) {
 		event.preventDefault();
+		const reviewLimit = draftLimit;
 		if (
 			!deck ||
-			!draftLimit ||
-			!Number.isSafeInteger(draftLimit) ||
-			draftLimit < 1
+			!reviewLimit ||
+			!Number.isSafeInteger(reviewLimit) ||
+			reviewLimit < 1
 		)
 			return;
-		try {
-			localStorage.setItem(reviewLimitKey(deck.account), String(draftLimit));
-			limit = draftLimit;
-		} catch {
-			error = 'Could not save the review limit in this browser.';
-		}
+		const updated = { ...deck, reviewLimit };
+		void run(async () => {
+			await persist(updated);
+			message = 'Daily review limit saved to your account.';
+		});
 	}
 
 	let legacy: Deck | undefined;
@@ -74,7 +70,7 @@
 		error ||= limit.message;
 		return true;
 	}
-	$: summary = deck ? today(deck, now, limit) : null;
+	$: summary = deck ? today(deck, now) : null;
 
 	function resetSession() {
 		session = null;
@@ -111,20 +107,11 @@
 	}
 	async function sync() {
 		if (!session) return;
-		if (!deck) {
-			deck = await load(session.account);
-			limit = defaultReviewLimit;
-			try {
-				const saved = Number(
-					localStorage.getItem(reviewLimitKey(deck.account))
-				);
-				if (Number.isSafeInteger(saved) && saved > 0) limit = saved;
-			} catch {
-				// Storage may be disabled in this browser.
-			}
-			draftLimit = limit;
+		const initial = !deck;
+		deck = await load(session.account);
+		if (initial)
 			legacy = await browserDeck(deck.account).catch(() => undefined);
-		} else deck = await load(session.account);
+		draftLimit = deck.reviewLimit ?? defaultReviewLimit;
 		lastSync = Date.now();
 		const activities = await activity(
 			session.account,
@@ -245,7 +232,7 @@
 
 	function start() {
 		if (!deck) return;
-		const next = today(deck, Date.now(), limit).items[0];
+		const next = today(deck, Date.now()).items[0];
 		if (!next) {
 			home();
 			return;
@@ -542,7 +529,7 @@
 				<summary>Settings</summary>
 				<p id="limit-help">
 					Choose how many distinct puzzles to review each day. Same-day retries
-					don’t count toward the limit. Saved for this account in this browser.
+					don’t count toward the limit. Saved to your account across devices.
 				</p>
 				<form class="filters" onsubmit={saveLimit}>
 					<label
@@ -552,11 +539,12 @@
 							min="1"
 							max={Number.MAX_SAFE_INTEGER}
 							required
+							disabled={busy}
 							bind:value={draftLimit}
 							aria-describedby="limit-help"
 						/>
 					</label>
-					<button class="primary" disabled={draftLimit === limit}
+					<button class="primary" disabled={busy || draftLimit === limit}
 						>Save limit</button
 					>
 				</form>

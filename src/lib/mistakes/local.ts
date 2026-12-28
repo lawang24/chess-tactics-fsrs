@@ -18,6 +18,7 @@ export interface Mistake {
 export interface Deck {
 	account: string;
 	revision: number;
+	reviewLimit?: number | null;
 	synced: number;
 	fresh: Record<string, number>;
 	cards: Mistake[];
@@ -93,7 +94,8 @@ export function grade(item: Mistake, solved: boolean, time: number): Mistake {
 }
 
 export const defaultReviewLimit = 30;
-export function today(deck: Deck, now: number, limit = defaultReviewLimit) {
+export function today(deck: Deck, now: number) {
+	const limit = deck.reviewLimit ?? defaultReviewLimit;
 	const start = midnight(now);
 	const reviewed = (item: Mistake) =>
 		(item.attempts.at(-1)?.time ?? 0) >= start;

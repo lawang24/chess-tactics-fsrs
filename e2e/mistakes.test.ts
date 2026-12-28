@@ -138,7 +138,14 @@ test('D1 isolates accounts and rejects stale edits atomically', async ({
 		suspended: false,
 		missed: Date.now()
 	};
-	const data = { ...empty, cards: [item] };
+	for (const reviewLimit of [0, -1, 1.5, '10']) {
+		expect(
+			(
+				await request.patch(url, { headers, data: { ...empty, reviewLimit } })
+			).status()
+		).toBe(400);
+	}
+	const data = { ...empty, cards: [item], reviewLimit: 9 };
 	expect((await other.patch(url, { headers: bob, data })).status()).toBe(400);
 	expect((await request.patch(url, { headers, data })).status()).toBe(200);
 	expect(
@@ -153,13 +160,22 @@ test('D1 isolates accounts and rejects stale edits atomically', async ({
 		[true, false].map((suspended) =>
 			request.patch(url, {
 				headers,
-				data: { ...data, revision: 1, cards: [{ ...item, suspended }] }
+				data: {
+					...data,
+					reviewLimit: undefined,
+					revision: 1,
+					cards: [{ ...item, suspended }]
+				}
 			})
 		)
 	);
 	expect(updates.map((r) => r.status()).sort()).toEqual([200, 409]);
 	const saved = await (await request.get(url, { headers })).json();
 	expect(saved.revision).toBe(2);
+	expect(saved.reviewLimit).toBe(9);
+	expect(
+		(await (await other.get(url, { headers: bob })).json()).reviewLimit
+	).toBeNull();
 	expect(saved.cards).toEqual([{ ...item, suspended: updates[0].ok() }]);
 	expect((await (await other.get(url, { headers: bob })).json()).cards).toEqual(
 		[]
@@ -233,10 +249,14 @@ test('imports a browser deck and keeps it in a fresh browser context', async ({
 	}
 });
 
-test('daily review limit updates the queue and survives reload', async ({
-	page
+test('daily review limit updates the queue and syncs across browsers', async ({
+	page,
+	browser
 }) => {
 	await login(page.request, 'dailyLimit');
+	await page.addInitScript(() =>
+		localStorage.setItem('chessanki:reviewLimit:dailyLimit', '12')
+	);
 	const date = Date.now() - 600000;
 	await page.route('**/api/puzzle/activity**', (route) =>
 		route.fulfill({
@@ -250,6 +270,7 @@ test('daily review limit updates the queue and survives reload', async ({
 	await page.getByText('Settings', { exact: true }).click();
 	const input = page.getByLabel('Daily review limit');
 	const save = page.getByRole('button', { name: 'Save limit' });
+	await expect(input).toHaveValue('30');
 	await input.fill('0');
 	await save.click();
 	await expect(page.getByText('2 puzzles ready now')).toBeVisible();
@@ -259,4 +280,20 @@ test('daily review limit updates the queue and survives reload', async ({
 	await page.reload();
 	await expect(page.getByText('0 / 1 reviewed today')).toBeVisible();
 	await expect(page.getByText('1 puzzle ready now')).toBeVisible();
+	const second = await browser.newPage();
+	try {
+		await login(second.request, 'dailyLimit');
+		await second.goto('/');
+		await expect(second.getByText('0 / 1 reviewed today')).toBeVisible();
+		await second.getByText('Settings', { exact: true }).click();
+		await second.getByLabel('Daily review limit').fill('2');
+		await second.getByRole('button', { name: 'Save limit' }).click();
+		await expect(second.getByText('2 puzzles ready now')).toBeVisible();
+		await page.getByRole('button', { name: 'Sync now' }).click();
+		await expect(page.getByText('0 / 2 reviewed today')).toBeVisible();
+		await page.getByText('Settings', { exact: true }).click();
+		await expect(input).toHaveValue('2');
+	} finally {
+		await second.close();
+	}
 });

@@ -11,7 +11,9 @@ function reply(body: unknown, status = 200) {
 async function read(db: D1Database, account: string) {
 	const [meta, rows] = await db.batch<Record<string, unknown>>([
 		db
-			.prepare('SELECT revision, synced, fresh FROM decks WHERE account = ?')
+			.prepare(
+				'SELECT revision, synced, fresh, review_limit FROM decks WHERE account = ?'
+			)
 			.bind(account),
 		db
 			.prepare('SELECT data FROM mistakes WHERE account = ? ORDER BY rowid')
@@ -21,6 +23,7 @@ async function read(db: D1Database, account: string) {
 	return reply({
 		account,
 		revision: row?.revision ?? 0,
+		reviewLimit: row?.review_limit ?? null,
 		synced: row?.synced ?? 0,
 		fresh: row ? JSON.parse(String(row.fresh)) : {},
 		cards: rows.results.map((r) => JSON.parse(String(r.data)))
@@ -49,6 +52,8 @@ async function write(db: D1Database, account: string, request: Request) {
 		deck.account !== account ||
 		!Number.isSafeInteger(deck.revision) ||
 		deck.revision < 0 ||
+		(deck.reviewLimit != null &&
+			(!Number.isSafeInteger(deck.reviewLimit) || deck.reviewLimit < 1)) ||
 		!Number.isSafeInteger(deck.synced) ||
 		!deck.fresh ||
 		typeof deck.fresh !== 'object' ||
@@ -66,17 +71,24 @@ async function write(db: D1Database, account: string, request: Request) {
 		deck.revision === 0
 			? db
 					.prepare(
-						'INSERT OR IGNORE INTO decks(account,revision,synced,fresh,write_id) VALUES (?,1,?,?,?)'
+						'INSERT OR IGNORE INTO decks(account,revision,synced,fresh,write_id,review_limit) VALUES (?,1,?,?,?,?)'
 					)
-					.bind(account, deck.synced, JSON.stringify(deck.fresh), id)
+					.bind(
+						account,
+						deck.synced,
+						JSON.stringify(deck.fresh),
+						id,
+						deck.reviewLimit ?? null
+					)
 			: db
 					.prepare(
-						'UPDATE decks SET revision=revision+1,synced=?,fresh=?,write_id=? WHERE account=? AND revision=?'
+						'UPDATE decks SET revision=revision+1,synced=?,fresh=?,write_id=?,review_limit=COALESCE(?,review_limit) WHERE account=? AND revision=?'
 					)
 					.bind(
 						deck.synced,
 						JSON.stringify(deck.fresh),
 						id,
+						deck.reviewLimit ?? null,
 						account,
 						deck.revision
 					)

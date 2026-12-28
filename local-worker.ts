@@ -71,6 +71,17 @@ export async function localWorker(test = false) {
 			);
 		}
 	}
+	if (
+		!(await db
+			.prepare(
+				"SELECT 1 FROM pragma_table_info('decks') WHERE name='review_limit'"
+			)
+			.first())
+	) {
+		await db
+			.prepare(readFileSync('migrations/0003_review_limit.sql', 'utf8'))
+			.run();
+	}
 	return mf;
 }
 

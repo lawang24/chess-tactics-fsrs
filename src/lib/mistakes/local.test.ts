@@ -77,13 +77,15 @@ describe('mistake deck', () => {
 			retries: 15,
 			waiting: 5
 		});
-		expect(today(mixed, now + 300000, 10)).toMatchObject({
+		expect(today({ ...mixed, reviewLimit: 10 }, now + 300000)).toMatchObject({
 			done: 16,
 			firstReviews: 0,
 			retries: 15,
 			waiting: 19
 		});
-		expect(today(mixed, now + 300000, 35).firstReviews).toBe(19);
+		expect(
+			today({ ...mixed, reviewLimit: 35 }, now + 300000).firstReviews
+		).toBe(19);
 		deck.cards = deck.cards.map((c, i) => (i < 30 ? grade(c, false, now) : c));
 		const result = today(deck, now + 600000);
 		expect(result.done).toBe(30);
