@@ -17,13 +17,37 @@
 		merge,
 		grade,
 		today,
-		limit,
+		defaultReviewLimit,
 		restore,
 		type Deck,
 		type Mistake
 	} from './local';
 
 	let deck: Deck | null = null;
+	let limit = defaultReviewLimit;
+	let draftLimit: number | undefined = limit;
+
+	function reviewLimitKey(account: string) {
+		return 'chessanki:reviewLimit:' + account;
+	}
+
+	function saveLimit(event: SubmitEvent) {
+		event.preventDefault();
+		if (
+			!deck ||
+			!draftLimit ||
+			!Number.isSafeInteger(draftLimit) ||
+			draftLimit < 1
+		)
+			return;
+		try {
+			localStorage.setItem(reviewLimitKey(deck.account), String(draftLimit));
+			limit = draftLimit;
+		} catch {
+			error = 'Could not save the review limit in this browser.';
+		}
+	}
+
 	let legacy: Deck | undefined;
 	let session: Awaited<ReturnType<typeof authorize>> = null;
 	let now = Date.now();
@@ -50,7 +74,7 @@
 		error ||= limit.message;
 		return true;
 	}
-	$: summary = deck ? today(deck, now) : null;
+	$: summary = deck ? today(deck, now, limit) : null;
 
 	function resetSession() {
 		session = null;
@@ -89,6 +113,16 @@
 		if (!session) return;
 		if (!deck) {
 			deck = await load(session.account);
+			limit = defaultReviewLimit;
+			try {
+				const saved = Number(
+					localStorage.getItem(reviewLimitKey(deck.account))
+				);
+				if (Number.isSafeInteger(saved) && saved > 0) limit = saved;
+			} catch {
+				// Storage may be disabled in this browser.
+			}
+			draftLimit = limit;
 			legacy = await browserDeck(deck.account).catch(() => undefined);
 		} else deck = await load(session.account);
 		lastSync = Date.now();
@@ -211,7 +245,7 @@
 
 	function start() {
 		if (!deck) return;
-		const next = today(deck, Date.now()).items[0];
+		const next = today(deck, Date.now(), limit).items[0];
 		if (!next) {
 			home();
 			return;
@@ -438,7 +472,7 @@
 						<p class="waiting">
 							{summary.waiting} more {summary.waiting === 1
 								? 'puzzle'
-								: 'puzzles'} will unlock tomorrow.
+								: 'puzzles'} beyond today’s limit.
 						</p>
 					{/if}
 					<button
@@ -504,6 +538,29 @@
 					>Suspended ({summary.suspended.length})</button
 				>
 			</div>
+			<details>
+				<summary>Settings</summary>
+				<p id="limit-help">
+					Choose how many distinct puzzles to review each day. Same-day retries
+					don’t count toward the limit. Saved for this account in this browser.
+				</p>
+				<form class="filters" onsubmit={saveLimit}>
+					<label
+						>Daily review limit
+						<input
+							type="number"
+							min="1"
+							max={Number.MAX_SAFE_INTEGER}
+							required
+							bind:value={draftLimit}
+							aria-describedby="limit-help"
+						/>
+					</label>
+					<button class="primary" disabled={draftLimit === limit}
+						>Save limit</button
+					>
+				</form>
+			</details>
 			<details>
 				<summary>Deck &amp; backup</summary>
 				<p>
@@ -734,6 +791,13 @@
 		font-size: 14px;
 		flex: 1;
 	}
+	form input {
+		width: 10rem;
+	}
+	form.filters label {
+		flex: none;
+	}
+	form input,
 	select {
 		font: inherit;
 		color: inherit;

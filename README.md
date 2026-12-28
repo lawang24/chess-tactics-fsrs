@@ -7,7 +7,7 @@ Play rated puzzles on [Lichess](https://lichess.org) and practice the ones you m
 Connect your Lichess account to grant puzzle read and write access. The first sync checks your latest 100 puzzle attempts. Use **Sync now** to import new activity and pick up reviews from another device.
 
 - **Rated puzzles** count toward a daily goal of 15. Your first result goes to Lichess. A wrong legal move or showing the solution counts as a loss.
-- **Reviews** cover up to 30 distinct puzzles per day, starting with the oldest due. Same-day retries are extra. Reviews and practice never affect your Lichess rating.
+- **Reviews** cover up to 30 distinct puzzles per day by default, starting with the oldest due. Change the **Daily review limit** in **Settings** for this account and browser. Same-day retries are extra. Reviews and practice never affect your Lichess rating.
 - **Suspended puzzles** stay out of the queue until you restore them. Your review history stays intact.
 
 ## Getting started

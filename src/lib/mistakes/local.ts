@@ -92,8 +92,8 @@ export function grade(item: Mistake, solved: boolean, time: number): Mistake {
 	return { ...item, card, attempts: [...item.attempts, { time, solved }] };
 }
 
-export const limit = 30;
-export function today(deck: Deck, now: number) {
+export const defaultReviewLimit = 30;
+export function today(deck: Deck, now: number, limit = defaultReviewLimit) {
 	const start = midnight(now);
 	const reviewed = (item: Mistake) =>
 		(item.attempts.at(-1)?.time ?? 0) >= start;

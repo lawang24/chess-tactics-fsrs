@@ -232,3 +232,31 @@ test('imports a browser deck and keeps it in a fresh browser context', async ({
 		await second.close();
 	}
 });
+
+test('daily review limit updates the queue and survives reload', async ({
+	page
+}) => {
+	await login(page.request, 'dailyLimit');
+	const date = Date.now() - 600000;
+	await page.route('**/api/puzzle/activity**', (route) =>
+		route.fulfill({
+			body: puzzles
+				.map((puzzle) => JSON.stringify({ date, win: false, puzzle }))
+				.join('\n')
+		})
+	);
+	await page.goto('/');
+	await expect(page.getByText('2 puzzles ready now')).toBeVisible();
+	await page.getByText('Settings', { exact: true }).click();
+	const input = page.getByLabel('Daily review limit');
+	const save = page.getByRole('button', { name: 'Save limit' });
+	await input.fill('0');
+	await save.click();
+	await expect(page.getByText('2 puzzles ready now')).toBeVisible();
+	await input.fill('1');
+	await save.click();
+	await expect(page.getByText('1 puzzle ready now')).toBeVisible();
+	await page.reload();
+	await expect(page.getByText('0 / 1 reviewed today')).toBeVisible();
+	await expect(page.getByText('1 puzzle ready now')).toBeVisible();
+});
