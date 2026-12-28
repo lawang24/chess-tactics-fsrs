@@ -1,5 +1,6 @@
+import { State } from 'ts-fsrs';
 import { describe, expect, it } from 'vitest';
-import { merge, today, play, grade, restore, type Deck } from './local';
+import { recordRated, today, play, grade, restore, type Deck } from './local';
 
 const now = Date.parse('2026-06-15T16:00:00Z');
 const empty: Deck = {
@@ -18,37 +19,94 @@ const puzzle = {
 	fen: 'r4r2/1pp2p1k/p2p3p/b2n1P2/2qP2Q1/2P1R3/P4PPP/2R4K w - - 1 1',
 	lastMove: 'f4d5'
 };
-const entry = { puzzle, date: now - 3600000, win: false };
-describe('mistake deck', () => {
-	it('only adds losses and preserves vetoes, progress and metadata during sync', () => {
-		const deck = merge(
-			empty,
-			[entry, { ...entry, puzzle: { ...puzzle, id: 'won' }, win: true }],
-			now
-		);
-		expect(deck.cards).toHaveLength(1);
-		expect(today(deck, now).fresh).toBe(2);
-		const card = grade(deck.cards[0], true, now);
-		deck.cards[0] = { ...card, suspended: true };
-		const again = merge(deck, [entry], now);
-		expect(again.cards).toEqual(deck.cards);
-		expect(today(again, now + 86400000).items).toHaveLength(0);
-		expect(
-			restore(empty, JSON.stringify({ ...again, format: 1 })).cards
-		).toEqual(deck.cards);
-	});
-	it('recovers suspended history over a fresh import but preserves local reviews', () => {
-		const deck = merge(empty, [entry], now);
-		const backup = JSON.stringify({
-			format: 1,
-			account: deck.account,
-			cards: [{ ...grade(deck.cards[0], true, now), suspended: true }]
+const yesterday = now - 86400000;
+const missed = recordRated(empty, puzzle, false, yesterday);
+describe('training deck', () => {
+	it('counts rated wins without scheduling them and schedules misses once', () => {
+		const win = recordRated(empty, puzzle, true, now);
+		expect(win.cards).toHaveLength(0);
+		expect(today(win, now)).toMatchObject({ rated: 1, done: 1, newCount: 14 });
+		const loss = recordRated(empty, puzzle, false, now);
+		expect(loss.cards[0].card.reps).toBe(1);
+		expect(today(loss, now)).toMatchObject({ items: [], rated: 1, done: 1 });
+		const later = now + 60000;
+		expect(today(loss, later)).toMatchObject({
+			items: loss.cards,
+			repeats: 1,
+			done: 1
 		});
-		const recovered = restore(deck, backup);
-		expect(recovered.cards[0].suspended).toBe(true);
-		expect(recovered.cards[0].attempts).toHaveLength(1);
-		deck.cards[0] = grade(deck.cards[0], false, now);
-		expect(restore(deck, backup)).toEqual(deck);
+		const reviewed = { ...loss, cards: [grade(loss.cards[0], true, later)] };
+		expect(today(reviewed, later).done).toBe(1);
+		expect(today(reviewed, now + 86400000)).toMatchObject({
+			rated: 0,
+			done: 0
+		});
+	});
+	it('reserves slots for due reviews before applying the rated cap', () => {
+		const deck = { ...empty, cards: [...empty.cards], reviewLimit: 20 };
+		expect(today(deck, now).newCount).toBe(15);
+		for (let i = 0; i < 21; i++)
+			deck.cards.push({
+				...missed.cards[0],
+				puzzle: { ...puzzle, id: String(i) }
+			});
+		expect(
+			today({ ...deck, cards: deck.cards.slice(0, 8) }, now)
+		).toMatchObject({ newCount: 12, waiting: 0 });
+		const queue = today(deck, now);
+		expect(queue.items).toHaveLength(20);
+		expect(queue).toMatchObject({ newCount: 0, waiting: 1 });
+		const full = recordRated({ ...empty, reviewLimit: 1 }, puzzle, false, now);
+		expect(today(full, now + 60000)).toMatchObject({ newCount: 0, repeats: 1 });
+	});
+	it('offers only today’s short-term repeats within 20 minutes after other work', () => {
+		const time = new Date(2026, 5, 15, 12).getTime();
+		const deck = recordRated({ ...empty, reviewLimit: 1 }, puzzle, false, time);
+		const item = deck.cards[0];
+		item.card.due = new Date(time + 20 * 60000).toISOString();
+		const backlog = { ...missed.cards[0], puzzle: { ...puzzle, id: 'older' } };
+		deck.cards.push(backlog);
+		expect(today(deck, time)).toMatchObject({
+			early: true,
+			items: [item],
+			done: 1,
+			waiting: 1,
+			repeats: 1
+		});
+		expect(today({ ...deck, reviewLimit: 2 }, time).items).toEqual([backlog]);
+		item.card.state = State.Relearning;
+		expect(today(deck, time).early).toBe(true);
+		item.card.state = State.Review;
+		expect(today(deck, time).items).toEqual([]);
+		item.card.state = State.Learning;
+		item.card.due = new Date(time + 20 * 60000 + 1).toISOString();
+		expect(today(deck, time).items).toEqual([]);
+		expect(today(deck, time + 1).early).toBe(true);
+		expect(today(deck, Date.parse(item.card.due)).early).toBe(false);
+	});
+	it('respects available rated puzzles and the local day boundary', () => {
+		const time = new Date(2026, 5, 15, 23, 50).getTime();
+		const deck = recordRated(empty, puzzle, false, time);
+		expect(today(deck, time).items).toEqual([]);
+		expect(today(deck, time, false).early).toBe(true);
+		deck.cards[0].card.due = new Date(time + 10 * 60000).toISOString();
+		expect(today(deck, time, false).items).toEqual([]);
+	});
+	it('excludes unreviewed imports and preserves suspension and backup history', () => {
+		const old = { ...missed, cards: [{ ...missed.cards[0], attempts: [] }] };
+		expect(today(old, now).activeCount).toBe(0);
+		expect(recordRated(old, puzzle, false, now).cards).toHaveLength(1);
+		const suspended = {
+			...missed,
+			cards: [{ ...missed.cards[0], suspended: true }]
+		};
+		expect(recordRated(suspended, puzzle, false, now).cards).toEqual(
+			suspended.cards
+		);
+		expect(today(suspended, now).items).toHaveLength(0);
+		const backup = JSON.stringify({ ...suspended, format: 1 });
+		expect(restore(old, backup).cards).toEqual(suspended.cards);
+		expect(restore(missed, backup)).toEqual(missed);
 		expect(() => restore({ ...empty, account: 'other' }, backup)).toThrow();
 	});
 	it('automatically responds and grades an activity solution', () => {
@@ -57,40 +115,23 @@ describe('mistake deck', () => {
 		expect(play(result.fen, 'h3d3', puzzle.solution, 2).solved).toBe(true);
 		expect(play(puzzle.fen, 'e3e2', puzzle.solution, 0).solved).toBe(false);
 	});
-	it('caps unique reviews but allows due same-day retries', () => {
-		const deck = merge(
-			empty,
-			Array.from({ length: 35 }, (_, i) => ({
-				...entry,
-				puzzle: { ...puzzle, id: String(i) }
-			})),
-			now
-		);
-		expect(today(deck, now)).toMatchObject({ firstReviews: 30, retries: 0 });
-		const mixed = {
-			...deck,
-			cards: deck.cards.map((c, i) => (i < 16 ? grade(c, i === 15, now) : c))
-		};
-		expect(today(mixed, now + 300000)).toMatchObject({
-			done: 16,
-			firstReviews: 14,
-			retries: 15,
-			waiting: 5
+	it('keeps 30-day intervals active and retires longer ones even after sync', () => {
+		const deck = recordRated(empty, puzzle, false, yesterday);
+		const item = deck.cards[0];
+		item.card.scheduled_days = 30;
+		expect(today(deck, now).items).toEqual([item]);
+		item.card.scheduled_days = 31;
+		item.attempts.push({ time: now, solved: true });
+		item.card.due = new Date(now + 31 * 86400000).toISOString();
+		expect(today(deck, now)).toMatchObject({
+			activeCount: 0,
+			done: 1,
+			next: undefined,
+			suspended: []
 		});
-		expect(today({ ...mixed, reviewLimit: 10 }, now + 300000)).toMatchObject({
-			done: 16,
-			firstReviews: 0,
-			retries: 15,
-			waiting: 19
-		});
-		expect(
-			today({ ...mixed, reviewLimit: 35 }, now + 300000).firstReviews
-		).toBe(19);
-		deck.cards = deck.cards.map((c, i) => (i < 30 ? grade(c, false, now) : c));
-		const result = today(deck, now + 600000);
-		expect(result.done).toBe(30);
-		expect(result.retries).toBe(30);
-		expect(result.waiting).toBe(5);
-		expect(result.items).toHaveLength(30);
+		const later = now + 32 * 86400000;
+		const synced = recordRated(deck, puzzle, false, later);
+		expect(synced.cards).toEqual([item]);
+		expect(today(synced, later).items).toEqual([]);
 	});
 });

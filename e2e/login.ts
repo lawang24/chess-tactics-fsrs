@@ -1,3 +1,5 @@
+import { createEmptyCard, fsrs, Rating } from 'ts-fsrs';
+import type { Puzzle } from '../src/lib/mistakes/lichess';
 import { expect, type APIRequestContext } from '@playwright/test';
 export const app = { 'X-Chess-App': '1' };
 export async function login(request: APIRequestContext, code: string) {
@@ -22,4 +24,33 @@ export async function login(request: APIRequestContext, code: string) {
 		Cookie: cookie.value.split(';')[0],
 		'X-Chess-Account': code
 	};
+}
+
+export function dueCard(puzzle: Puzzle) {
+	const missed = Date.now() - 86400000;
+	const date = new Date(missed);
+	return {
+		puzzle,
+		missed,
+		suspended: false,
+		attempts: [{ time: missed, solved: false }],
+		card: fsrs().repeat(createEmptyCard(date), date)[Rating.Again].card
+	};
+}
+export async function seedReviews(
+	request: APIRequestContext,
+	account: string,
+	puzzles: Puzzle[],
+	reviewLimit?: number
+) {
+	const headers = await login(request, account);
+	const deck = await (await request.get('/api/deck', { headers })).json();
+	expect(
+		(
+			await request.patch('/api/deck', {
+				headers,
+				data: { ...deck, reviewLimit, cards: puzzles.map(dueCard) }
+			})
+		).ok()
+	).toBe(true);
 }

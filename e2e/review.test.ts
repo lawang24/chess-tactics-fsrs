@@ -1,4 +1,4 @@
-import { login } from './login';
+import { login, dueCard } from './login';
 import { test, expect, type Page } from '@playwright/test';
 
 async function setup(page: Page) {
@@ -11,30 +11,29 @@ async function setup(page: Page) {
 			return route.fulfill({ json: { revision: 1 } });
 		}
 		return route.fulfill({
-			json: { account: 'review', synced: 0, revision: 0, cards: [], fresh: {} }
+			json: {
+				account: 'review',
+				synced: Date.now() - 2 * 86400000,
+				revision: 0,
+				cards: [
+					dueCard({
+						id: '1XuvU',
+						rating: 2187,
+						fen: 'r4r2/1pp2p1k/p2p3p/b2n1P2/2qP2Q1/2P1R3/P4PPP/2R4K w - - 1 1',
+						lastMove: 'f4d5',
+						solution: ['e3h3', 'c4d3', 'h3d3'],
+						themes: ['middlegame', 'short', 'crushing'],
+						plays: 26463
+					})
+				],
+				fresh: {}
+			}
 		});
 	});
-	await page.route('**/api/puzzle/activity*', (route) =>
-		route.fulfill({
-			json: {
-				date: Date.now() - 86400000,
-				win: false,
-				puzzle: {
-					id: '1XuvU',
-					rating: 2187,
-					fen: 'r4r2/1pp2p1k/p2p3p/b2n1P2/2qP2Q1/2P1R3/P4PPP/2R4K w - - 1 1',
-					lastMove: 'f4d5',
-					solution: ['e3h3', 'c4d3', 'h3d3'],
-					themes: ['middlegame', 'short', 'crushing'],
-					plays: 26463
-				}
-			}
-		})
-	);
 	await page.goto('/');
 	const button = (name: string) =>
 		page.getByRole('button', { name, exact: true });
-	await button('Review mistakes →').click();
+	await button('Start reviews →').click();
 	const board = page.locator('cg-board');
 	await expect(board).toBeVisible();
 	async function move(uci: string) {
@@ -55,6 +54,10 @@ async function setup(page: Page) {
 
 test('a miss, a retry and a replay only record one grade', async ({ page }) => {
 	const { reviews, button, move } = await setup(page);
+	const header = page.getByRole('banner');
+	await expect(header.getByText('0 / 30 today')).toBeVisible();
+	await expect(header.getByText('1 due now')).toBeVisible();
+	await expect(header.getByText('0 repeats · 15 new left')).toBeVisible();
 	await move('e3e2');
 	await expect(page.getByText('Try again')).toBeVisible();
 	await expect(button('Show solution')).toBeEnabled();
@@ -85,9 +88,9 @@ test.describe('on a phone', () => {
 		const engine = page.getByRole('img', { name: /^White evaluation / });
 		await expect(button('Suspend puzzle')).toBeVisible();
 		await expect(
-			page.getByText('0 reviewed today').filter({ visible: true })
+			page.getByText('0 / 30 today').filter({ visible: true })
 		).toBeVisible();
-		await expect(page.getByText('1 first review · 0 retries')).toBeVisible();
+		await expect(page.getByText('0 repeats · 15 new left')).toBeVisible();
 		await expect(
 			page.getByRole('link', { name: /Open on Lichess/ })
 		).toHaveAttribute('href', 'https://lichess.org/training/1XuvU');
@@ -100,7 +103,7 @@ test.describe('on a phone', () => {
 		await button('Show solution').click();
 		await expect(engine).toBeVisible();
 		await expect(
-			page.getByText('1 reviewed today').filter({ visible: true })
+			page.getByText('1 / 30 today').filter({ visible: true })
 		).toBeVisible();
 		expect((await board.boundingBox())!.width).toBeLessThan(350);
 		expect((await engine.boundingBox())!.x).toBeGreaterThanOrEqual(0);

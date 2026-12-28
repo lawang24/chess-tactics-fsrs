@@ -6,15 +6,16 @@
 	import type { Key } from 'chessground/types';
 	import TrainerBoard from '$lib/trainer/TrainerBoard.svelte';
 	import { applyUciMove } from '$lib/chess';
-	import { play, type Mistake } from './local';
+	import { isRetired, play, type Mistake } from './local';
 
 	export let item: Mistake | null;
 	export let puzzle: Mistake['puzzle'];
 	export let busy: boolean;
 	export let record: (solved: boolean) => Promise<boolean>;
-	export let hasNext: boolean;
+	export let nextLabel: string;
 	export let onNext: () => void;
 	export let onHome: () => void;
+	export let suspension: import('svelte').Snippet;
 	export let onSuspend: () => void;
 
 	// A new keyed component starts each attempt. Looking back never changes the grade.
@@ -86,14 +87,16 @@
 			? graded
 				? 'Win recorded on Lichess.'
 				: 'Loss recorded on Lichess. Retries are unrated.'
-			: (retrying ? 'Original grade kept. ' : '') +
-				'Next review ' +
-				new Date(item.card.due).toLocaleString(undefined, {
-					month: 'short',
-					day: 'numeric',
-					hour: 'numeric',
-					minute: '2-digit'
-				})
+			: isRetired(item)
+				? 'Retired from review. Your next interval exceeded 30 days.'
+				: (retrying ? 'Original grade kept. ' : '') +
+					'Next review ' +
+					new Date(item.card.due).toLocaleString(undefined, {
+						month: 'short',
+						day: 'numeric',
+						hour: 'numeric',
+						minute: '2-digit'
+					})
 		: history
 			? 'Return to the latest move to continue.'
 			: failed
@@ -415,7 +418,7 @@
 			<div class="actions">
 				{#if finished}
 					<button class="primary" disabled={busy} onclick={onNext}
-						>{hasNext ? 'Next puzzle →' : 'Finish session'}</button
+						>{nextLabel}</button
 					>
 					{#if variation}
 						<button disabled={locked} onclick={returnToSolution}
@@ -469,10 +472,14 @@
 			</div>
 		{/if}
 		<div class="links">
-			<button disabled={busy} onclick={onHome}>← Back to today</button>
-			{#if item}<button disabled={busy} onclick={onSuspend}
+			{#if item && !isRetired(item)}
+				{@render suspension()}
+				<button class="suspend" disabled={busy} onclick={onSuspend}
 					>Suspend puzzle</button
-				>{/if}
+				>
+			{:else}
+				<button disabled={busy} onclick={onHome}>← Back to today</button>
+			{/if}
 		</div>
 		<div class="help">
 			<kbd>←</kbd> <kbd>→</kbd> Step through moves <kbd>F</kbd> Flip
@@ -735,7 +742,10 @@
 		color: #50645d;
 		padding: 0 9px;
 	}
-	.links button:last-child:hover {
+	.links .suspend {
+		margin-left: auto;
+	}
+	.links .suspend:hover {
 		background: #f8e4db;
 		color: #8c3a22;
 	}
@@ -799,7 +809,7 @@
 		}
 		.solving .notation,
 		.solving nav,
-		.links,
+		.links button,
 		.hint,
 		.puzzle-id,
 		.meta > span {

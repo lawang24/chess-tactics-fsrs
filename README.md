@@ -4,10 +4,11 @@ Play rated puzzles on [Lichess](https://lichess.org) and practice the ones you m
 
 ## Training
 
-Connect your Lichess account to grant puzzle read and write access. The first sync checks your latest 100 puzzle attempts. Use **Sync now** to import new activity and pick up reviews from another device.
+Connect your Lichess account to train in one session. **Sync now** refreshes your saved ChessAnki deck across devices. ChessAnki does not fetch your Lichess puzzle history. Previously imported puzzles without a ChessAnki attempt stay in your backup and out of the queue.
 
-- **Rated puzzles** count toward a daily goal of 15. Your first result goes to Lichess. A wrong legal move or showing the solution counts as a loss.
-- **Reviews** cover up to 30 distinct puzzles per day by default, starting with the oldest due. Change the **Daily review limit** in **Settings** for your account across devices. Previous browser-only limits are ignored. Same-day retries are extra. Reviews and practice never affect your Lichess rating.
+- **Reviews** come first, oldest due date first. Reviews and practice never affect your Lichess rating.
+- **New puzzles** come directly from Lichess when no reviews are due. The next button indicates when play becomes rated. A wrong move or showing the solution counts as a loss. Only misses enter FSRS. Each time you advance, due reviews take priority again.
+- **Daily puzzle limit** in Settings covers distinct puzzles across both modes (30 by default). Up to 15 can be new rated puzzles. For example, with a limit of 20 and 8 due reviews, you can play 12 new puzzles. Same-day repeats are extra. When no due reviews or new rated puzzles are available, you can review today’s learning and relearning puzzles up to 20 minutes early.
 - **Suspended puzzles** stay out of the queue until you restore them. Your review history stays intact.
 
 ## Getting started

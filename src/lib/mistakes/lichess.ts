@@ -64,37 +64,19 @@ export async function authorize(): Promise<Session | null> {
 	return response.json();
 }
 
-export interface Activity {
-	date: number;
-	win: boolean;
-	puzzle: {
-		id: string;
-		fen: string;
-		solution: string[];
-		rating: number;
-		themes: string[];
-		plays: number;
-		lastMove: string;
-	};
-}
-
-export async function activity(
-	account: string,
-	since: number
-): Promise<Activity[]> {
-	const query = since ? 'since=' + since : 'max=100';
-	const response = await api('/api/puzzle/activity?' + query, account);
-	checkLimit(response, 'syncing puzzle history');
-	if (!response.ok) throw new Error('Lichess sync failed. Try again later.');
-	return (await response.text())
-		.split('\n')
-		.filter((line) => line.trim())
-		.map((line) => JSON.parse(line));
+export interface Puzzle {
+	id: string;
+	fen: string;
+	solution: string[];
+	rating: number;
+	themes: string[];
+	plays: number;
+	lastMove: string;
 }
 
 interface BatchPuzzle {
 	game: { pgn: string };
-	puzzle: Omit<Activity['puzzle'], 'fen' | 'lastMove'>;
+	puzzle: Omit<Puzzle, 'fen' | 'lastMove'>;
 }
 interface Batch {
 	puzzles: BatchPuzzle[];
@@ -102,7 +84,7 @@ interface Batch {
 	rounds?: { id: string; win: boolean; ratingDiff: number }[];
 }
 
-export function position(entry: BatchPuzzle): Activity['puzzle'] {
+export function position(entry: BatchPuzzle): Puzzle {
 	const game = new Chess();
 	game.loadPgn(entry.game.pgn);
 	const lastMove = game.history({ verbose: true }).at(-1)?.lan;

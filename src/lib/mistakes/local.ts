@@ -1,3 +1,4 @@
+import { State } from 'ts-fsrs';
 import { applyUciMove } from '$lib/chess';
 import {
 	createReviewCard,
@@ -6,10 +7,10 @@ import {
 	serializeFsrsCard,
 	type PersistedFsrsCard
 } from '$lib/scheduler';
-import type { Activity } from './lichess';
+import type { Puzzle } from './lichess';
 
 export interface Mistake {
-	puzzle: Activity['puzzle'];
+	puzzle: Puzzle;
 	missed: number;
 	card: PersistedFsrsCard;
 	suspended: boolean;
@@ -29,7 +30,7 @@ export function midnight(now: number) {
 	return day.getTime();
 }
 
-export function line(puzzle: Activity['puzzle']) {
+export function line(puzzle: Puzzle) {
 	let fen = puzzle.fen;
 	return puzzle.solution
 		.map((move) => {
@@ -40,32 +41,36 @@ export function line(puzzle: Activity['puzzle']) {
 		.join(' ');
 }
 
-export function merge(deck: Deck, entries: Activity[], now: number) {
-	const seen = new Set(deck.cards.map((row) => row.puzzle.id));
-	const cards = deck.cards.slice();
+export function recordRated(
+	deck: Deck,
+	puzzle: Puzzle,
+	win: boolean,
+	time: number
+): Deck {
 	const fresh = Object.fromEntries(
-		Object.entries(deck.fresh).filter(([, date]) => date >= midnight(now))
+		Object.entries(deck.fresh).filter(([, date]) => date >= midnight(time))
 	);
-	for (const { date, win, puzzle } of entries) {
-		if (
-			!/^[a-zA-Z0-9]+$/.test(puzzle.id) ||
-			!Number.isFinite(date) ||
-			typeof win !== 'boolean'
-		)
-			throw new Error('Unexpected Lichess activity.');
-		if (date >= midnight(now)) fresh[puzzle.id] = date;
-		if (win || seen.has(puzzle.id)) continue;
-		if (!puzzle.solution.length) throw new Error('Missing puzzle solution.');
-		line(puzzle);
-		const missed = new Date(date);
-		const card = serializeFsrsCard(
-			scheduleReview(createReviewCard(missed), 'again', { reviewedAt: missed })
-				.card
-		);
-		cards.push({ puzzle, missed: date, card, suspended: false, attempts: [] });
-		seen.add(puzzle.id);
-	}
-	return { ...deck, cards, fresh, synced: now };
+	fresh[puzzle.id] = time;
+	const updated = { ...deck, fresh };
+	const existing = deck.cards.find((item) => item.puzzle.id === puzzle.id);
+	if (win || existing?.suspended || existing?.attempts.length) return updated;
+	const item = grade(
+		{
+			puzzle,
+			missed: time,
+			suspended: false,
+			attempts: [],
+			card: serializeFsrsCard(createReviewCard(new Date(time)))
+		},
+		false,
+		time
+	);
+	return {
+		...updated,
+		cards: existing
+			? deck.cards.map((row) => (row === existing ? item : row))
+			: [...deck.cards, item]
+	};
 }
 
 export function play(
@@ -93,38 +98,74 @@ export function grade(item: Mistake, solved: boolean, time: number): Mistake {
 	return { ...item, card, attempts: [...item.attempts, { time, solved }] };
 }
 
+export function isRetired(item: Mistake) {
+	return item.card.scheduled_days > 30;
+}
+
 export const defaultReviewLimit = 30;
-export function today(deck: Deck, now: number) {
+export const newPuzzleLimit = 15;
+export const learnAheadMinutes = 20;
+export function today(deck: Deck, now: number, canPlayRated = true) {
 	const limit = deck.reviewLimit ?? defaultReviewLimit;
 	const start = midnight(now);
-	const reviewed = (item: Mistake) =>
-		(item.attempts.at(-1)?.time ?? 0) >= start;
-	const done = deck.cards.filter(reviewed).length;
+	const played = new Set(
+		Object.keys(deck.fresh).filter((id) => deck.fresh[id] >= start)
+	);
+	const rated = played.size;
+	for (const item of deck.cards) {
+		if ((item.attempts.at(-1)?.time ?? 0) >= start) played.add(item.puzzle.id);
+	}
+	// Historical imports without a ChessAnki attempt stay in backups only.
 	const active = deck.cards
-		.filter((item) => !item.suspended)
+		.filter(
+			(item) => item.attempts.length && !item.suspended && !isRetired(item)
+		)
 		.sort((a, b) => a.card.due.localeCompare(b.card.due));
-	const slots = Math.max(0, limit - done);
-	let firstReviews = 0;
+	const slots = Math.max(0, limit - played.size);
+	let remaining = slots;
 	const due = active.filter((item) => Date.parse(item.card.due) <= now);
-	const items = due.filter((item) => {
-		if (reviewed(item)) return true;
-		if (firstReviews >= slots) return false;
-		firstReviews++;
+	const dueNow = due.filter((item) => {
+		if (played.has(item.puzzle.id)) return true;
+		if (!remaining) return false;
+		remaining--;
 		return true;
 	});
+	const waiting = due.length - dueNow.length;
+	const newCount = canPlayRated
+		? Math.min(remaining, Math.max(0, newPuzzleLimit - rated))
+		: 0;
+	// Only offer same-day learning steps once ordinary work is exhausted.
+	const cutoff = now + learnAheadMinutes * 60000;
+	const items =
+		dueNow.length || newCount
+			? dueNow
+			: active.filter((item) => {
+					const time = Date.parse(item.card.due);
+					return (
+						(item.card.state === State.Learning ||
+							item.card.state === State.Relearning) &&
+						(item.attempts.at(-1)?.time ?? 0) >= start &&
+						time > now &&
+						time <= cutoff &&
+						midnight(time) === start
+					);
+				});
 	const next = active.find(
 		(item) =>
-			Date.parse(item.card.due) > now && (done < limit || reviewed(item))
+			Date.parse(item.card.due) > now &&
+			(slots > 0 || played.has(item.puzzle.id))
 	)?.card.due;
 	return {
+		activeCount: active.length,
 		items,
-		firstReviews,
-		retries: items.length - firstReviews,
-		done,
+		early: items.length > 0 && !dueNow.length,
+		rated,
+		newCount,
+		repeats: items.filter((item) => played.has(item.puzzle.id)).length,
+		done: played.size,
 		next,
-		waiting: due.length - items.length,
-		fresh: Object.values(deck.fresh).filter((date) => date >= start).length,
-		suspended: deck.cards.filter((item) => item.suspended)
+		waiting,
+		suspended: deck.cards.filter((item) => item.suspended && !isRetired(item))
 	};
 }
 

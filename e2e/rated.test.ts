@@ -1,11 +1,8 @@
-import { login } from './login';
+import { login, seedReviews } from './login';
 import { test, expect, type Page } from '@playwright/test';
 
 async function setup(page: Page, account: string) {
 	await login(page.request, account);
-	await page.route('**/api/puzzle/activity**', (route) =>
-		route.fulfill({ body: '' })
-	);
 	const entry = (id: string) => ({
 		game: { pgn: 'e4 e5 Bc4 Nc6 Qh5 Nf6' },
 		puzzle: {
@@ -41,7 +38,7 @@ async function setup(page: Page, account: string) {
 	});
 	await page.goto('/');
 	const button = (name: string) => page.getByRole('button', { name });
-	await button('Play rated puzzles').click();
+	await button('Start rated puzzles').click();
 	const board = page.locator('cg-board');
 	await expect(board).toBeVisible();
 	async function move(to: string) {
@@ -63,7 +60,7 @@ test('rated results count once, next puzzle is bundled and misses persist', asyn
 	const { button, move, posts, gets } = await setup(page, 'rated');
 	await move('f7');
 	await expect(page.getByText('Win recorded on Lichess.')).toBeVisible();
-	await button('Next puzzle').click();
+	await button('Next rated puzzle').click();
 	await expect(page.getByText(/Puzzle #def34/)).toBeVisible();
 	await move('h4');
 	await expect(page.getByText(/was incorrect/)).toBeVisible();
@@ -72,8 +69,8 @@ test('rated results count once, next puzzle is bundled and misses persist', asyn
 	await expect(page.getByText('Practice complete')).toBeVisible();
 	await button('Back to today').click();
 	await page.reload();
-	await expect(page.getByText('1 active mistake')).toBeVisible();
-	await expect(page.getByText('2 / 15 played')).toBeVisible();
+	await expect(page.getByText('1 active review puzzle')).toBeVisible();
+	await expect(page.getByText('2 / 15 rated today')).toBeVisible();
 	expect(gets()).toBe(1);
 	expect(posts).toEqual([
 		{ solutions: [{ id: 'abc12', win: true, rated: true }] },
@@ -88,8 +85,74 @@ test('revealing submits a loss and an unconfirmed result is never replayed', asy
 	await button('Show solution (rated loss)').click();
 	await expect(page.getByRole('alert')).toContainText('Result unconfirmed');
 	await button('Sync now').click();
-	await expect(page.getByText('0 / 15 played')).toBeVisible();
+	await expect(page.getByText('0 / 15 rated today')).toBeVisible();
 	expect(posts).toEqual([
 		{ solutions: [{ id: 'abc12', win: false, rated: true }] }
 	]);
+});
+
+test('reviews come first and a rated miss returns unrated beyond the daily cap', async ({
+	page
+}) => {
+	const account = 'combined';
+	await seedReviews(
+		page.request,
+		account,
+		[
+			{
+				id: 'abc12',
+				rating: 1700,
+				fen: '7k/8/6K1/8/8/8/8/R7 w - - 0 1',
+				lastMove: 'g8h8',
+				solution: ['a1a8'],
+				themes: ['mateIn1'],
+				plays: 800
+			}
+		],
+		2
+	);
+	await page.clock.setFixedTime(new Date(new Date().setHours(12, 0, 0, 0)));
+	let history = 0;
+	await page.route('**/api/puzzle/activity**', (route) => {
+		history++;
+		return route.abort();
+	});
+	const entry = {
+		game: { pgn: 'e4 e5 Bc4 Nc6 Qh5 Nf6' },
+		puzzle: {
+			id: 'def34',
+			solution: ['h5f7'],
+			rating: 1200,
+			plays: 100,
+			themes: ['mateIn1']
+		}
+	};
+	let submits = 0;
+	await page.route('**/api/puzzle/batch/**', (route) => {
+		if (route.request().method() === 'GET')
+			return route.fulfill({ json: { puzzles: [entry] } });
+		submits++;
+		return route.fulfill({
+			json: { rounds: route.request().postDataJSON().solutions, puzzles: [] }
+		});
+	});
+	await page.goto('/');
+	const button = (name: string) => page.getByRole('button', { name });
+	await button('Start reviews').click();
+	const board = page.locator('cg-board');
+	await expect(board).toBeVisible();
+	const rect = (await board.boundingBox())!;
+	for (const rank of [7.5, 0.5])
+		await board.click({
+			position: { x: rect.width / 16, y: (rect.height * rank) / 8 }
+		});
+	await button('Next rated puzzle').click();
+	await button('Show solution (rated loss)').click();
+	await button('Review early').click();
+	await expect(page.getByText('2 / 2 today')).toBeVisible();
+	await expect(page.getByText('2 due soon')).toBeVisible();
+	await expect(page.getByText(/Puzzle #def34/)).toBeVisible();
+	await expect(button('Show solution')).toHaveText('Show solution');
+	expect(submits).toBe(1);
+	expect(history).toBe(0);
 });

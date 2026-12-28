@@ -5,8 +5,7 @@
 	import {
 		batch,
 		position,
-		type Activity,
-		activity,
+		type Puzzle,
 		authorize,
 		SessionExpired,
 		connect,
@@ -14,8 +13,11 @@
 	} from './lichess';
 	import { browserDeck, load, save } from './storage';
 	import {
-		merge,
+		recordRated,
+		newPuzzleLimit,
+		learnAheadMinutes,
 		grade,
+		isRetired,
 		today,
 		defaultReviewLimit,
 		restore,
@@ -40,7 +42,7 @@
 		const updated = { ...deck, reviewLimit };
 		void run(async () => {
 			await persist(updated);
-			message = 'Daily review limit saved to your account.';
+			message = 'Daily puzzle limit saved to your account.';
 		});
 	}
 
@@ -53,7 +55,7 @@
 	let undo = '';
 	let screen: 'home' | 'board' | 'suspended' = 'home';
 	let current: Mistake | null = null;
-	let fresh: Activity['puzzle'] | null = null;
+	let fresh: Puzzle | null = null;
 	let queued: Awaited<ReturnType<typeof batch>>['puzzles'][number] | undefined;
 	let rating: number | undefined;
 	let difficulty = 'normal';
@@ -70,7 +72,15 @@
 		error ||= limit.message;
 		return true;
 	}
-	$: summary = deck ? today(deck, now) : null;
+	$: summary = deck ? today(deck, now, !!session?.canWrite) : null;
+	$: canRate = Boolean(session?.canWrite && summary?.newCount);
+	$: nextLabel = summary?.items.length
+		? summary.early
+			? 'Review early →'
+			: 'Next review →'
+		: canRate
+			? 'Next rated puzzle →'
+			: 'Finish session';
 
 	function resetSession() {
 		session = null;
@@ -113,28 +123,8 @@
 			legacy = await browserDeck(deck.account).catch(() => undefined);
 		draftLimit = deck.reviewLimit ?? defaultReviewLimit;
 		lastSync = Date.now();
-		const activities = await activity(
-			session.account,
-			deck.synced ? deck.synced - 60000 : 0
-		);
-		const updated = merge(deck, activities, lastSync);
-		const added = updated.cards.length - deck.cards.length;
-		if (
-			activities.length ||
-			!deck.synced ||
-			Object.keys(updated.fresh).length !== Object.keys(deck.fresh).length
-		) {
-			await persist(updated);
-		} else {
-			// Keep the new cursor in memory until the next deck write.
-			deck = updated;
-		}
-		message = added
-			? 'Imported ' +
-				added +
-				' missed ' +
-				(added === 1 ? 'puzzle.' : 'puzzles.')
-			: 'Up to date.';
+		deck = { ...deck, synced: lastSync };
+		message = '';
 	}
 
 	async function initialize() {
@@ -186,6 +176,7 @@
 			if (!entry)
 				throw new Error('No puzzles available. Try a different theme.');
 			fresh = position(entry);
+			current = null;
 			sessionIndex++;
 			screen = 'board';
 			message = undo = '';
@@ -211,18 +202,16 @@
 				home();
 				throw new Error(
 					(e instanceof Error ? e.message : '') +
-						' Result unconfirmed. Sync before playing again.',
+						' Result unconfirmed. Check Lichess before playing again.',
 					{ cause: e }
 				);
 			}
 			try {
-				const updated = merge(deck, [{ puzzle, date, win }], date);
-				// This result says nothing about activity on other devices.
-				await persist({ ...updated, synced: deck.synced });
+				await persist(recordRated(deck, puzzle, win, date));
 			} catch (e) {
 				if (e instanceof SessionExpired) throw e;
 				throw new Error(
-					'Lichess recorded the result. Return to Today and sync to update your deck.',
+					'Lichess recorded the result, but your deck could not be updated.',
 					{ cause: e }
 				);
 			}
@@ -231,14 +220,16 @@
 	}
 
 	function start() {
-		if (!deck) return;
-		const next = today(deck, Date.now()).items[0];
-		if (!next) {
-			home();
-			return;
-		}
+		if (!deck || busy) return;
+		const queue = today(deck, Date.now(), !!session?.canWrite);
+		if (queue.items.length) showReview(queue.items[0]);
+		else if (queue.newCount && session?.canWrite) startFresh();
+		else home();
+	}
+	function showReview(next: Mistake) {
 		screen = 'board';
 		current = next;
+		fresh = null;
 		sessionIndex++;
 		message = '';
 	}
@@ -263,7 +254,11 @@
 			const suspended = !item.suspended;
 			await update({ ...item, suspended });
 			undo = suspended ? item.puzzle.id : '';
-			if (screen === 'board') start();
+			if (screen === 'board' && deck) {
+				const next = today(deck, Date.now(), !!session?.canWrite).items[0];
+				if (next) showReview(next);
+				else home();
+			}
 			message = suspended ? '' : 'Restored #' + item.puzzle.id + '.';
 		});
 	}
@@ -321,6 +316,15 @@
 	}
 </script>
 
+{#snippet suspension()}
+	{#if undo}
+		<div class="suspension" role="status">
+			Suspended #{undo}
+			<button disabled={busy} onclick={undoSuspend}>Undo</button>
+		</div>
+	{/if}
+{/snippet}
+
 <div class="review" class:playing={screen === 'board'}>
 	<header>
 		<button class="brand" disabled={busy} onclick={home}
@@ -329,40 +333,37 @@
 		{#if fresh && summary}
 			<div class="progress">
 				<span>Rated{rating ? ' · ' + rating : ''}</span><strong
-					>{summary.fresh} / 15 played</strong
+					>{summary.done} / {limit} today</strong
 				>
 			</div>
 		{:else if screen === 'board' && summary}
-			{#if current}
+			{#if current && !isRetired(current)}
 				<button
 					class="suspend"
 					disabled={busy}
 					onclick={() => current && toggle(current)}>Suspend puzzle</button
 				>
 			{/if}
-			<div class="progress desktop-progress">
-				<span>{summary.done} reviewed today</span>
-				<strong>{summary.items.length} due</strong>
+			<div class="daily-counts" aria-live="polite">
+				<div>
+					<strong>{summary.done} / {limit} today</strong><span
+						>Distinct puzzles</span
+					>
+				</div>
+				<div>
+					<strong
+						>{summary.items.length}
+						{summary.early ? 'due soon' : 'due now'}</strong
+					>
+					<span
+						>{summary.repeats}
+						{summary.repeats === 1 ? 'repeat' : 'repeats'} · {summary.newCount} new
+						left</span
+					>
+				</div>
 			</div>
 		{/if}
 	</header>
-	{#if screen === 'board' && current && summary}
-		<div class="daily-counts" aria-live="polite">
-			<div>
-				<strong>{summary.done} reviewed today</strong><span
-					>Distinct puzzles</span
-				>
-			</div>
-			<div>
-				<strong>{summary.items.length} due now</strong><span
-					>{summary.firstReviews} first {summary.firstReviews === 1
-						? 'review'
-						: 'reviews'} · {summary.retries}
-					{summary.retries === 1 ? 'retry' : 'retries'}</span
-				>
-			</div>
-		</div>
-	{/if}
 	{#if error}<div class="notice" role="alert">
 			{error}
 			{#if remaining}
@@ -371,10 +372,7 @@
 				<button onclick={() => void run(connect)}>Reconnect</button>
 			{/if}
 		</div>{/if}
-	{#if undo}<div class="notice" role="status">
-			Suspended #{undo}.
-			<button disabled={busy} onclick={undoSuspend}>Undo</button>
-		</div>{/if}
+	{#if !current}{@render suspension()}{/if}
 	{#if message}<p role="status">{message}</p>{/if}
 	{#if !deck || !summary}
 		<section>
@@ -395,9 +393,8 @@
 						: 'Connect Lichess →'}</button
 			>
 			<p>
-				Puzzle read and write access lets us sync attempts and submit rated
-				results. The first sync checks your latest 100 attempts. Reviews are
-				saved online and never affect your rating.
+				We fetch new puzzles directly from Lichess and submit your rated
+				results. Reviews are unrated. We don’t import your puzzle history.
 			</p>
 		</section>
 	{:else if screen === 'home'}
@@ -422,59 +419,89 @@
 			</div>
 			<div class="cards">
 				<section>
-					<small>01 / FSRS reviews</small>
-					<h2>{summary.done} / {limit} <span>reviewed today</span></h2>
+					<small>01 / Daily session</small>
+					<h2>{summary.done} / {limit} <span>puzzles today</span></h2>
 					<progress
 						class="daily"
-						aria-label="Puzzles reviewed today"
+						aria-label="Distinct puzzles today"
 						max={limit}
 						value={summary.done}
 					></progress>
 					<div class="queue">
-						{#if summary.items.length}
-							<h3>
-								{summary.items.length}
-								{summary.items.length === 1 ? 'puzzle' : 'puzzles'} ready now
-							</h3>
+						<h3>
+							{summary.early
+								? summary.items.length +
+									(summary.items.length === 1
+										? ' repeat available early'
+										: ' repeats available early')
+								: summary.items.length
+									? summary.items.length +
+										(summary.items.length === 1
+											? ' review due'
+											: ' reviews due')
+									: summary.waiting
+										? 'Daily limit reached'
+										: 'No reviews due'}
+						</h3>
+						{#if summary.early}
 							<p>
-								{#if summary.firstReviews}
-									{summary.firstReviews} first {summary.firstReviews === 1
-										? 'review'
-										: 'reviews'} today
-								{/if}
-								{#if summary.firstReviews && summary.retries}
-									·
-								{/if}
-								{#if summary.retries}
-									{summary.retries}
-									{summary.retries === 1 ? 'retry' : 'retries'}
-								{/if}
+								Due within {learnAheadMinutes} minutes. These repeats don’t count
+								toward your daily limit.
 							</p>
-						{:else}
-							<h3>Caught up for now.</h3>
-							{#if summary.next}<p>Next review {time(summary.next)}</p>{/if}
+						{:else if summary.repeats}<p>
+								Includes {summary.repeats}
+								{summary.repeats === 1 ? 'repeat' : 'repeats'} from today.
+							</p>{/if}
+						{#if summary.newCount}<p>
+								Up to {summary.newCount} new rated {summary.newCount === 1
+									? 'puzzle'
+									: 'puzzles'} after reviews.
+							</p>{/if}
+						{#if !summary.newCount && !summary.items.length && !summary.waiting}
+							<p>
+								{summary.done >= limit
+									? 'Daily puzzle limit reached.'
+									: 'Daily rated limit reached.'}
+							</p>
 						{/if}
+						{#if !summary.items.length && summary.next}<p>
+								Next review {time(summary.next)}
+							</p>{/if}
 					</div>
-					{#if summary.waiting}
-						<p class="waiting">
+					{#if summary.waiting}<p class="waiting">
 							{summary.waiting} more {summary.waiting === 1
-								? 'puzzle'
-								: 'puzzles'} beyond today’s limit.
-						</p>
-					{/if}
+								? 'review'
+								: 'reviews'} will carry over to tomorrow.
+						</p>{/if}
 					<button
 						class="primary"
-						disabled={busy || !!remaining || !summary.items.length}
-						onclick={start}>Review mistakes →</button
+						disabled={busy ||
+							!!remaining ||
+							(!summary.items.length && !canRate)}
+						onclick={start}
 					>
+						{summary.items.length
+							? summary.early
+								? 'Review early →'
+								: 'Start reviews →'
+							: canRate
+								? 'Start rated puzzles →'
+								: 'Done for now'}
+					</button>
 				</section>
 				<section>
-					<small>02 / Fresh puzzles</small>
-					<h2>{summary.fresh} / 15 played</h2>
-					<progress max="15" value={summary.fresh}></progress>
+					<small>02 / New puzzles</small>
+					<h2>{summary.rated} / {newPuzzleLimit} <span>rated today</span></h2>
+					<progress
+						class="daily"
+						aria-label="Rated puzzles today"
+						max={newPuzzleLimit}
+						value={summary.rated}
+					></progress>
 					<p>
-						Your first wrong move or showing the solution counts as a rated
-						loss. Misses join your review deck.
+						New Lichess puzzles count toward your daily limit. A wrong move or
+						revealing the solution counts as a rated loss and adds the puzzle to
+						FSRS.
 					</p>
 					<div class="filters">
 						<label
@@ -497,13 +524,7 @@
 							</select></label
 						>
 					</div>
-					{#if session?.canWrite}
-						<button
-							class="primary"
-							disabled={busy || !!remaining}
-							onclick={startFresh}>Play rated puzzles →</button
-						>
-					{:else}
+					{#if !session?.canWrite}
 						<button
 							class="primary"
 							disabled={busy}
@@ -515,12 +536,9 @@
 			</div>
 			<div class="row">
 				<b
-					>{deck.cards.length - summary.suspended.length} active {deck.cards
-						.length -
-						summary.suspended.length ===
-					1
-						? 'mistake'
-						: 'mistakes'}</b
+					>{summary.activeCount} active {summary.activeCount === 1
+						? 'review puzzle'
+						: 'review puzzles'}</b
 				><button disabled={busy} onclick={() => (screen = 'suspended')}
 					>Suspended ({summary.suspended.length})</button
 				>
@@ -528,12 +546,12 @@
 			<details>
 				<summary>Settings</summary>
 				<p id="limit-help">
-					Choose how many distinct puzzles to review each day. Same-day retries
-					don’t count toward the limit. Saved to your account across devices.
+					Due reviews come first. Up to {newPuzzleLimit} new rated puzzles fill the
+					remaining slots. Same-day repeats are extra.
 				</p>
 				<form class="filters" onsubmit={saveLimit}>
 					<label
-						>Daily review limit
+						>Daily puzzle limit
 						<input
 							type="number"
 							min="1"
@@ -602,8 +620,8 @@
 			<button onclick={home}>← Today</button>
 			<h1 id="page-title">Suspended puzzles</h1>
 			<p>
-				These stay out of the queue, even after sync. Restore keeps your
-				original schedule.
+				Restore puts reviewed puzzles back on their original schedule. Older
+				imports without reviews stay out of rotation.
 			</p>
 			{#each summary.suspended as item (item.puzzle.id)}
 				<div class="row">
@@ -628,9 +646,10 @@
 					puzzle={fresh ?? current!.puzzle}
 					{busy}
 					record={fresh ? recordFresh : record}
-					hasNext={Boolean(fresh || summary?.items.length)}
-					onNext={fresh ? startFresh : start}
+					{nextLabel}
+					onNext={start}
 					onHome={home}
+					{suspension}
 					onSuspend={() => current && toggle(current)}
 				/>
 			{/key}
@@ -848,24 +867,55 @@
 	span {
 		color: #657a73;
 	}
+	.suspension {
+		display: flex;
+		align-items: center;
+		width: fit-content;
+		background: #fff2cd;
+		border-radius: 7px;
+		padding-left: 9px;
+		font-size: 13px;
+	}
+	.suspension button {
+		padding: 9px;
+		background: transparent;
+		text-decoration: underline;
+	}
+	header ~ .suspension {
+		margin-top: 12px;
+	}
 	.notice {
 		padding: 12px 18px;
 		background: #fff2cd;
 		border-radius: 10px;
 		margin-top: 12px;
 	}
-	.suspend,
 	.daily-counts {
+		display: flex;
+		gap: 28px;
+		color: #115c4a;
+		font-size: 14px;
+		font-variant-numeric: tabular-nums;
+	}
+	.daily-counts div:last-child {
+		text-align: right;
+	}
+	.daily-counts span {
+		display: block;
+		font-size: 12px;
+		color: #476057;
+		margin-top: 2px;
+	}
+	.suspend {
 		display: none;
 	}
 	@media (max-width: 760px) {
 		.puzzle {
 			margin-inline: -12px;
 		}
-		.desktop-progress {
-			display: none;
-		}
 		.playing header {
+			flex-wrap: wrap;
+			row-gap: 0;
 			padding: 0;
 		}
 		.playing .brand,
@@ -884,23 +934,12 @@
 			padding: 0;
 		}
 		.daily-counts {
-			display: flex;
+			flex: 1 0 100%;
 			justify-content: space-between;
 			gap: 8px;
 			padding: 10px 12px;
 			margin: 0 -12px;
 			background: #eaf4ef;
-			color: #115c4a;
-			font-size: 14px;
-		}
-		.daily-counts div:last-child {
-			text-align: right;
-		}
-		.daily-counts span {
-			display: block;
-			font-size: 12px;
-			color: #476057;
-			margin-top: 2px;
 		}
 		.review {
 			padding: 0 12px 20px;

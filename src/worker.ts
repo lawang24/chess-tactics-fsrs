@@ -331,11 +331,10 @@ async function handle(request: Request, db: D1Database) {
 		if (method === 'PATCH') return write(db, account, request);
 		return reply({}, 405);
 	}
-	const history = path === '/api/puzzle/activity' && method === 'GET';
 	const batch =
 		/^\/api\/puzzle\/batch\/[a-zA-Z0-9]+$/.test(path) &&
 		['GET', 'POST'].includes(method);
-	if (!history && !batch) return reply({}, 404);
+	if (!batch) return reply({}, 404);
 	if (method === 'POST' && !session.can_write) return reply({}, 403);
 	const plaintext = await crypto.subtle.decrypt(
 		{
@@ -350,7 +349,7 @@ async function handle(request: Request, db: D1Database) {
 		method,
 		headers: {
 			Authorization: 'Bearer ' + new TextDecoder().decode(plaintext),
-			Accept: history ? 'application/x-ndjson' : 'application/json',
+			Accept: 'application/json',
 			'Content-Type': 'application/json'
 		},
 		body: method === 'POST' ? request.body : undefined
@@ -359,7 +358,7 @@ async function handle(request: Request, db: D1Database) {
 	if (!upstream.ok) return failure(upstream);
 	return new Response(upstream.body, {
 		headers: {
-			'Content-Type': history ? 'application/x-ndjson' : 'application/json',
+			'Content-Type': 'application/json',
 			'Cache-Control': 'private, no-store'
 		}
 	});

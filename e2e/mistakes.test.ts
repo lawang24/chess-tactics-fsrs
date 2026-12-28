@@ -1,4 +1,4 @@
-import { login, app } from './login';
+import { login, app, seedReviews } from './login';
 import { expect, test } from '@playwright/test';
 
 const puzzles = [
@@ -27,12 +27,14 @@ for (const [puzzle, drag] of [
 	[puzzles[1], true]
 ] as const) {
 	test(
-		'import, suspend, restore and solve ' +
+		'suspend, restore and solve ' +
 			puzzle.id +
 			(drag ? ' by drag' : ' by click'),
 		async ({ page }) => {
 			const code = puzzle.id + '-' + drag;
-			const date = Date.now() - 600000;
+			await seedReviews(page.request, code, [puzzle], 1);
+			await page.clock.setFixedTime(new Date(new Date().setHours(12, 0, 0, 0)));
+			await page.context().clearCookies();
 			await page.route('https://lichess.org/**', async (route) => {
 				const url = new URL(route.request().url());
 				if (url.pathname === '/oauth') {
@@ -50,32 +52,21 @@ for (const [puzzle, drag] of [
 				}
 				return route.abort();
 			});
-			await page.route('**/api/puzzle/activity**', (route) => {
-				expect(route.request().headers().authorization).toBeUndefined();
-				return route.fulfill({
-					body: [
-						{ date, win: true, puzzle: { ...puzzle, id: 'won12' } },
-						{ date, win: false, puzzle }
-					]
-						.map((r) => JSON.stringify(r))
-						.join('\n')
-				});
-			});
 			await page.goto('/');
 			const button = (name: string) => page.getByRole('button', { name });
 			await button('Connect Lichess').click();
-			await expect(page.getByText('1 active mistake')).toBeVisible();
-			await button('Review mistakes').click();
+			await expect(page.getByText('1 active review puzzle')).toBeVisible();
+			await button('Start reviews').click();
 			await button('Suspend puzzle').click();
 			await button('Undo').click();
-			await button('Review mistakes').click();
+			await button('Start reviews').click();
 			await button('Suspend puzzle').click();
 			await expect(button('Suspended (1)')).toBeVisible();
 			await page.reload();
 			await button('Suspended (1)').click();
 			await button('Restore').click();
 			await button('← Today').click();
-			await button('Review mistakes').click();
+			await button('Start reviews').click();
 			const board = page.locator('cg-board');
 			await expect(board).toBeVisible();
 			const rect = await board.boundingBox();
@@ -109,11 +100,13 @@ for (const [puzzle, drag] of [
 				}
 			}
 			await expect(page.getByRole('heading', { name: 'Solved' })).toBeVisible();
-			await button('Finish session').click();
-			await expect(page.getByText('Caught up for now.')).toBeVisible();
+			await expect(button('Review early')).toBeEnabled();
+			await button('ChessAnki').click();
+			await expect(page.getByText('1 repeat available early')).toBeVisible();
 			await page.reload();
+			await expect(button('Review early')).toBeEnabled();
 			await expect(
-				page.getByRole('heading', { name: '1 / 30 reviewed today' })
+				page.getByRole('heading', { name: '1 / 1 puzzles today' })
 			).toBeVisible();
 		}
 	);
@@ -225,9 +218,6 @@ test('imports a browser deck and keeps it in a fresh browser context', async ({
 			}),
 		legacy
 	);
-	await page.route('**/api/puzzle/activity**', (route) =>
-		route.fulfill({ body: '' })
-	);
 	await page.reload();
 	await page.getByText('Deck & backup').click();
 	await page.getByRole('button', { name: 'Import browser deck (1)' }).click();
@@ -237,9 +227,6 @@ test('imports a browser deck and keeps it in a fresh browser context', async ({
 	const second = await browser.newPage();
 	try {
 		await login(second.request, 'migration');
-		await second.route('**/api/puzzle/activity**', (route) =>
-			route.fulfill({ body: '' })
-		);
 		await second.goto(page.url());
 		await expect(
 			second.getByRole('button', { name: 'Suspended (1)' })
@@ -253,44 +240,36 @@ test('daily review limit updates the queue and syncs across browsers', async ({
 	page,
 	browser
 }) => {
-	await login(page.request, 'dailyLimit');
+	await seedReviews(page.request, 'dailyLimit', puzzles);
 	await page.addInitScript(() =>
 		localStorage.setItem('chessanki:reviewLimit:dailyLimit', '12')
 	);
-	const date = Date.now() - 600000;
-	await page.route('**/api/puzzle/activity**', (route) =>
-		route.fulfill({
-			body: puzzles
-				.map((puzzle) => JSON.stringify({ date, win: false, puzzle }))
-				.join('\n')
-		})
-	);
 	await page.goto('/');
-	await expect(page.getByText('2 puzzles ready now')).toBeVisible();
+	await expect(page.getByText('2 reviews due')).toBeVisible();
 	await page.getByText('Settings', { exact: true }).click();
-	const input = page.getByLabel('Daily review limit');
+	const input = page.getByLabel('Daily puzzle limit');
 	const save = page.getByRole('button', { name: 'Save limit' });
 	await expect(input).toHaveValue('30');
 	await input.fill('0');
 	await save.click();
-	await expect(page.getByText('2 puzzles ready now')).toBeVisible();
+	await expect(page.getByText('2 reviews due')).toBeVisible();
 	await input.fill('1');
 	await save.click();
-	await expect(page.getByText('1 puzzle ready now')).toBeVisible();
+	await expect(page.getByText('1 review due')).toBeVisible();
 	await page.reload();
-	await expect(page.getByText('0 / 1 reviewed today')).toBeVisible();
-	await expect(page.getByText('1 puzzle ready now')).toBeVisible();
+	await expect(page.getByText('0 / 1 puzzles today')).toBeVisible();
+	await expect(page.getByText('1 review due')).toBeVisible();
 	const second = await browser.newPage();
 	try {
 		await login(second.request, 'dailyLimit');
 		await second.goto('/');
-		await expect(second.getByText('0 / 1 reviewed today')).toBeVisible();
+		await expect(second.getByText('0 / 1 puzzles today')).toBeVisible();
 		await second.getByText('Settings', { exact: true }).click();
-		await second.getByLabel('Daily review limit').fill('2');
+		await second.getByLabel('Daily puzzle limit').fill('2');
 		await second.getByRole('button', { name: 'Save limit' }).click();
-		await expect(second.getByText('2 puzzles ready now')).toBeVisible();
+		await expect(second.getByText('2 reviews due')).toBeVisible();
 		await page.getByRole('button', { name: 'Sync now' }).click();
-		await expect(page.getByText('0 / 2 reviewed today')).toBeVisible();
+		await expect(page.getByText('0 / 2 puzzles today')).toBeVisible();
 		await page.getByText('Settings', { exact: true }).click();
 		await expect(input).toHaveValue('2');
 	} finally {

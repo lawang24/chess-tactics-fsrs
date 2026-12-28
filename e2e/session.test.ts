@@ -24,7 +24,7 @@ test('persistent cookie restores the session and disconnect invalidates it', asy
 	try {
 		const tab = await reopened.newPage();
 		await tab.goto('/');
-		await expect(tab.getByText('Up to date.')).toBeVisible();
+		await expect(tab.getByText('persistent · Synced')).toBeVisible();
 		expect(
 			await tab.evaluate(() => [
 				document.cookie,
@@ -70,7 +70,7 @@ test('refuses a bad OAuth state, cross-site writes and requests after revocation
 	).toBe(403);
 	expect((await request.get('/api/deck', { headers })).status()).toBe(200);
 	expect(
-		(await request.get('/api/puzzle/activity?max=100', { headers })).status()
+		(await request.get('/api/puzzle/batch/mix?nb=1', { headers })).status()
 	).toBe(401);
 	expect((await request.get('/api/deck', { headers })).status()).toBe(401);
 });
