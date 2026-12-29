@@ -8,6 +8,7 @@ Connect your Lichess account to train in one session. **Sync now** refreshes you
 
 - **Reviews** come first, oldest due date first. Reviews and practice never affect your Lichess rating.
 - **New puzzles** come directly from Lichess when no reviews are due. The next button indicates when play becomes rated. A wrong move or showing the solution counts as a loss. Only misses enter FSRS. Each time you advance, due reviews take priority again.
+- **Study days** start at 4 AM local time. Reviews scheduled in days become available at that boundary. Learning and relearning steps measured in minutes keep their exact delays.
 - **Daily puzzle limit** in Settings covers distinct puzzles across both modes (30 by default). Up to 15 can be new rated puzzles. For example, with a limit of 20 and 8 due reviews, you can play 12 new puzzles. Same-day repeats are extra. When no due reviews or new rated puzzles are available, you can review today’s learning and relearning puzzles up to 20 minutes early.
 - **Suspended puzzles** stay out of the queue until you restore them. Your review history stays intact.
 

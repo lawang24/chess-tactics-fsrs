@@ -85,12 +85,45 @@ describe('training deck', () => {
 		expect(today(deck, Date.parse(item.card.due)).early).toBe(false);
 	});
 	it('respects available rated puzzles and the local day boundary', () => {
-		const time = new Date(2026, 5, 15, 23, 50).getTime();
+		const time = new Date(2026, 5, 15, 3, 50).getTime();
 		const deck = recordRated(empty, puzzle, false, time);
 		expect(today(deck, time).items).toEqual([]);
 		expect(today(deck, time, false).early).toBe(true);
 		deck.cards[0].card.due = new Date(time + 10 * 60000).toISOString();
 		expect(today(deck, time, false).items).toEqual([]);
+	});
+	it('resets both counts and releases old timestamp-based reviews at 4 AM', () => {
+		const late = new Date(2026, 11, 28, 22).getTime();
+		const boundary = new Date(2026, 11, 29, 4).getTime();
+		const deck = recordRated({ ...empty, reviewLimit: 2 }, puzzle, false, late);
+		const card = deck.cards[0].card;
+		card.state = State.Review;
+		card.scheduled_days = 1;
+		card.due = new Date(late + 86400000).toISOString();
+		const overnight = recordRated(
+			deck,
+			{ ...puzzle, id: 'second' },
+			true,
+			boundary - 60000
+		);
+		expect(today(deck, boundary - 1)).toMatchObject({
+			done: 1,
+			rated: 1,
+			items: [],
+			next: boundary
+		});
+		expect(today(overnight, boundary - 1)).toMatchObject({
+			done: 2,
+			rated: 2,
+			items: []
+		});
+		expect(today(overnight, boundary)).toMatchObject({
+			done: 0,
+			rated: 0,
+			items: deck.cards,
+			newCount: 1
+		});
+		expect(card.due).toBe(new Date(late + 86400000).toISOString());
 	});
 	it('excludes unreviewed imports and preserves suspension and backup history', () => {
 		const old = { ...missed, cards: [{ ...missed.cards[0], attempts: [] }] };

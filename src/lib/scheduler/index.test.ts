@@ -22,3 +22,48 @@ describe('scheduler persistence helpers', () => {
 		expect(restored.last_review?.toISOString()).toBe(reviewedAt.toISOString());
 	});
 });
+
+describe('local study days', () => {
+	it.each([
+		[2, 7],
+		[9, 31],
+		[11, 28]
+	])('uses 4 AM after a late review on month %i day %i', (month, day) => {
+		const late = new Date(2026, month, day, 22);
+		const failed = scheduleReview(createReviewCard(late), 'again', {
+			reviewedAt: late
+		}).card;
+		const learning = scheduleReview(failed, 'good', {
+			reviewedAt: failed.due
+		}).card;
+		const review = scheduleReview(learning, 'good', {
+			reviewedAt: learning.due
+		}).card;
+		expect(review.scheduled_days).toBe(1);
+		expect(review.due).toEqual(new Date(2026, month, day + 1, 4));
+		const morning = new Date(2026, month, day + 1, 10);
+		const result = scheduleReview(review, 'good', { reviewedAt: morning });
+		expect(result.card.elapsed_days).toBe(1);
+		expect(result.log.due).toEqual(learning.due);
+		expect(result.card.last_review).toEqual(morning);
+		expect(result.card.due).toEqual(
+			new Date(2026, month, day + 1 + result.card.scheduled_days, 4)
+		);
+	});
+	it('keeps overnight practice on the previous study day and preserves minute delays', () => {
+		const late = new Date(2026, 11, 28, 23, 59);
+		const failed = scheduleReview(createReviewCard(late), 'again', {
+			reviewedAt: late
+		}).card;
+		const before = new Date(2026, 11, 29, 3, 55);
+		const learning = scheduleReview(failed, 'good', {
+			reviewedAt: before
+		}).card;
+		expect(learning.elapsed_days).toBe(0);
+		expect(learning.due).toEqual(new Date(2026, 11, 29, 4, 5));
+		const review = scheduleReview(learning, 'good', {
+			reviewedAt: learning.due
+		}).card;
+		expect(review.elapsed_days).toBe(1);
+	});
+});

@@ -2,6 +2,8 @@ import { State } from 'ts-fsrs';
 import { applyUciMove } from '$lib/chess';
 import {
 	createReviewCard,
+	studyDayStart,
+	reviewDue,
 	deserializeFsrsCard,
 	scheduleReview,
 	serializeFsrsCard,
@@ -24,12 +26,6 @@ export interface Deck {
 	fresh: Record<string, number>;
 	cards: Mistake[];
 }
-export function midnight(now: number) {
-	const day = new Date(now);
-	day.setHours(0, 0, 0, 0);
-	return day.getTime();
-}
-
 export function line(puzzle: Puzzle) {
 	let fen = puzzle.fen;
 	return puzzle.solution
@@ -47,8 +43,9 @@ export function recordRated(
 	win: boolean,
 	time: number
 ): Deck {
+	const start = studyDayStart(time);
 	const fresh = Object.fromEntries(
-		Object.entries(deck.fresh).filter(([, date]) => date >= midnight(time))
+		Object.entries(deck.fresh).filter(([, date]) => date >= start)
 	);
 	fresh[puzzle.id] = time;
 	const updated = { ...deck, fresh };
@@ -107,7 +104,7 @@ export const newPuzzleLimit = 15;
 export const learnAheadMinutes = 20;
 export function today(deck: Deck, now: number, canPlayRated = true) {
 	const limit = deck.reviewLimit ?? defaultReviewLimit;
-	const start = midnight(now);
+	const start = studyDayStart(now);
 	const played = new Set(
 		Object.keys(deck.fresh).filter((id) => deck.fresh[id] >= start)
 	);
@@ -120,10 +117,14 @@ export function today(deck: Deck, now: number, canPlayRated = true) {
 		.filter(
 			(item) => item.attempts.length && !item.suspended && !isRetired(item)
 		)
-		.sort((a, b) => a.card.due.localeCompare(b.card.due));
+		.map((item) => ({ item, time: reviewDue(item.card) }))
+		.sort(
+			(a, b) =>
+				a.time - b.time || a.item.card.due.localeCompare(b.item.card.due)
+		);
 	const slots = Math.max(0, limit - played.size);
 	let remaining = slots;
-	const due = active.filter((item) => Date.parse(item.card.due) <= now);
+	const due = active.filter(({ time }) => time <= now).map(({ item }) => item);
 	const dueNow = due.filter((item) => {
 		if (played.has(item.puzzle.id)) return true;
 		if (!remaining) return false;
@@ -139,22 +140,21 @@ export function today(deck: Deck, now: number, canPlayRated = true) {
 	const items =
 		dueNow.length || newCount
 			? dueNow
-			: active.filter((item) => {
-					const time = Date.parse(item.card.due);
-					return (
-						(item.card.state === State.Learning ||
-							item.card.state === State.Relearning) &&
-						(item.attempts.at(-1)?.time ?? 0) >= start &&
-						time > now &&
-						time <= cutoff &&
-						midnight(time) === start
-					);
-				});
+			: active
+					.filter(({ item, time }) => {
+						return (
+							(item.card.state === State.Learning ||
+								item.card.state === State.Relearning) &&
+							(item.attempts.at(-1)?.time ?? 0) >= start &&
+							time > now &&
+							time <= cutoff &&
+							studyDayStart(time) === start
+						);
+					})
+					.map(({ item }) => item);
 	const next = active.find(
-		(item) =>
-			Date.parse(item.card.due) > now &&
-			(slots > 0 || played.has(item.puzzle.id))
-	)?.card.due;
+		({ item, time }) => time > now && (slots > 0 || played.has(item.puzzle.id))
+	)?.time;
 	return {
 		activeCount: active.length,
 		items,
