@@ -106,7 +106,7 @@ for (const [puzzle, drag] of [
 			await page.reload();
 			await expect(button('Review early')).toBeEnabled();
 			await expect(
-				page.getByRole('heading', { name: '1 / 1 puzzles today' })
+				page.getByRole('heading', { name: '1 / 1 puzzles reviewed today' })
 			).toBeVisible();
 		}
 	);
@@ -138,7 +138,25 @@ test('D1 isolates accounts and rejects stale edits atomically', async ({
 			).status()
 		).toBe(400);
 	}
-	const data = { ...empty, cards: [item], reviewLimit: 9 };
+	const settings = {
+		newPuzzleLimit: 15,
+		retention: 90,
+		retirementDays: 30,
+		learnAheadMinutes: 20
+	};
+	for (const invalid of [
+		{ retention: 100 },
+		{ newPuzzleLimit: -1 },
+		{ retirementDays: 1.5 },
+		{ learnAheadMinutes: -1 }
+	]) {
+		const response = await request.patch(url, {
+			headers,
+			data: { ...empty, settings: { ...settings, ...invalid } }
+		});
+		expect(response.status()).toBe(400);
+	}
+	const data = { ...empty, cards: [item], reviewLimit: 9, settings };
 	expect((await other.patch(url, { headers: bob, data })).status()).toBe(400);
 	expect((await request.patch(url, { headers, data })).status()).toBe(200);
 	expect(
@@ -248,8 +266,13 @@ test('daily review limit updates the queue and syncs across browsers', async ({
 	await expect(page.getByText('2 reviews due')).toBeVisible();
 	await page.getByText('Settings', { exact: true }).click();
 	const input = page.getByLabel('Daily puzzle limit');
-	const save = page.getByRole('button', { name: 'Save limit' });
-	await expect(input).toHaveValue('30');
+	const save = page.getByRole('button', { name: 'Save settings' });
+	await expect(page.getByLabel('Unlimited')).toBeChecked();
+	await page.getByLabel('Unlimited').uncheck();
+	await page.getByLabel('New rated puzzles per day').fill('6');
+	await page.getByLabel('Desired retention').fill('95');
+	await page.getByLabel('Retirement interval').fill('45');
+	await page.getByLabel('Learn ahead').fill('5');
 	await input.fill('0');
 	await save.click();
 	await expect(page.getByText('2 reviews due')).toBeVisible();
@@ -257,21 +280,38 @@ test('daily review limit updates the queue and syncs across browsers', async ({
 	await save.click();
 	await expect(page.getByText('1 review due')).toBeVisible();
 	await page.reload();
-	await expect(page.getByText('0 / 1 puzzles today')).toBeVisible();
+	await expect(page.getByText('0 / 1 puzzles reviewed today')).toBeVisible();
 	await expect(page.getByText('1 review due')).toBeVisible();
 	const second = await browser.newPage();
 	try {
 		await login(second.request, 'dailyLimit');
 		await second.goto('/');
-		await expect(second.getByText('0 / 1 puzzles today')).toBeVisible();
+		await expect(
+			second.getByText('0 / 1 puzzles reviewed today')
+		).toBeVisible();
 		await second.getByText('Settings', { exact: true }).click();
+		await expect(second.getByLabel('New rated puzzles per day')).toHaveValue(
+			'6'
+		);
+		await expect(second.getByLabel('Desired retention')).toHaveValue('95');
+		await expect(second.getByLabel('Retirement interval')).toHaveValue('45');
+		await expect(second.getByLabel('Learn ahead')).toHaveValue('5');
 		await second.getByLabel('Daily puzzle limit').fill('2');
-		await second.getByRole('button', { name: 'Save limit' }).click();
+		await second.getByRole('button', { name: 'Save settings' }).click();
 		await expect(second.getByText('2 reviews due')).toBeVisible();
 		await page.getByRole('button', { name: 'Sync now' }).click();
-		await expect(page.getByText('0 / 2 puzzles today')).toBeVisible();
+		await expect(page.getByText('0 / 2 puzzles reviewed today')).toBeVisible();
 		await page.getByText('Settings', { exact: true }).click();
 		await expect(input).toHaveValue('2');
+		await page.getByRole('button', { name: 'Restore defaults' }).click();
+		await save.click();
+		await expect(page.getByText('0 / 15 rated today')).toBeVisible();
+		await page.reload();
+		await expect(
+			page.getByText('Up to 15 new rated puzzles after reviews.')
+		).toBeVisible();
+		await page.getByText('Settings', { exact: true }).click();
+		await expect(page.getByLabel('Unlimited')).toBeChecked();
 	} finally {
 		await second.close();
 	}

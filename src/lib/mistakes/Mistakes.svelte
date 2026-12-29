@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { cooldown } from './rateLimit';
 	import { onMount } from 'svelte';
+	import TrainingSettings from './TrainingSettings.svelte';
 	import PuzzleReview from './PuzzleReview.svelte';
 	import {
 		batch,
@@ -14,35 +15,24 @@
 	import { browserDeck, load, save } from './storage';
 	import {
 		recordRated,
-		newPuzzleLimit,
-		learnAheadMinutes,
+		defaults,
 		grade,
 		isRetired,
 		today,
-		defaultReviewLimit,
 		restore,
 		type Deck,
 		type Mistake
 	} from './local';
 
 	let deck: Deck | null = null;
-	$: limit = deck?.reviewLimit ?? defaultReviewLimit;
-	let draftLimit: number | undefined = defaultReviewLimit;
+	$: limit = deck?.reviewLimit;
+	$: settings = deck?.settings ?? defaults;
+	$: progress = summary ? summary.done + (limit ? ' / ' + limit : '') : '';
 
-	function saveLimit(event: SubmitEvent) {
-		event.preventDefault();
-		const reviewLimit = draftLimit;
-		if (
-			!deck ||
-			!reviewLimit ||
-			!Number.isSafeInteger(reviewLimit) ||
-			reviewLimit < 1
-		)
-			return;
-		const updated = { ...deck, reviewLimit };
+	function saveSettings(updated: Deck) {
 		void run(async () => {
 			await persist(updated);
-			message = 'Daily puzzle limit saved to your account.';
+			message = 'Training settings saved to your account.';
 		});
 	}
 
@@ -121,7 +111,6 @@
 		deck = await load(session.account);
 		if (initial)
 			legacy = await browserDeck(deck.account).catch(() => undefined);
-		draftLimit = deck.reviewLimit ?? defaultReviewLimit;
 		lastSync = Date.now();
 		deck = { ...deck, synced: lastSync };
 		message = '';
@@ -271,7 +260,7 @@
 		let saved = false;
 		await run(async () => {
 			if (!current) return;
-			const updated = grade(current, solved, Date.now());
+			const updated = grade(current, solved, Date.now(), settings.retention);
 			await update(updated);
 			current = updated;
 			saved = true;
@@ -333,11 +322,11 @@
 		{#if fresh && summary}
 			<div class="progress">
 				<span>Rated{rating ? ' · ' + rating : ''}</span><strong
-					>{summary.done} / {limit} today</strong
+					>{progress} today</strong
 				>
 			</div>
 		{:else if screen === 'board' && summary}
-			{#if current && !isRetired(current)}
+			{#if current && !isRetired(current, settings.retirementDays)}
 				<button
 					class="suspend"
 					disabled={busy}
@@ -346,9 +335,7 @@
 			{/if}
 			<div class="daily-counts" aria-live="polite">
 				<div>
-					<strong>{summary.done} / {limit} today</strong><span
-						>Distinct puzzles</span
-					>
+					<strong>{progress} today</strong><span>Distinct puzzles</span>
 				</div>
 				<div>
 					<strong
@@ -420,13 +407,18 @@
 			<div class="cards">
 				<section>
 					<small>01 / Daily session</small>
-					<h2>{summary.done} / {limit} <span>puzzles today</span></h2>
-					<progress
-						class="daily"
-						aria-label="Distinct puzzles today"
-						max={limit}
-						value={summary.done}
-					></progress>
+					<h2>
+						{progress}
+						<span
+							>{!limit && summary.done === 1 ? 'puzzle' : 'puzzles'} reviewed today</span
+						>
+					</h2>
+					{#if limit}<progress
+							class="daily"
+							aria-label="Distinct puzzles reviewed today"
+							max={limit}
+							value={summary.done}
+						></progress>{/if}
 					<div class="queue">
 						<h3>
 							{summary.early
@@ -445,8 +437,8 @@
 						</h3>
 						{#if summary.early}
 							<p>
-								Due within {learnAheadMinutes} minutes. These repeats don’t count
-								toward your daily limit.
+								Due within {settings.learnAheadMinutes} minutes. These repeats don’t
+								count toward your daily limit.
 							</p>
 						{:else if summary.repeats}<p>
 								Includes {summary.repeats}
@@ -459,9 +451,11 @@
 							</p>{/if}
 						{#if !summary.newCount && !summary.items.length && !summary.waiting}
 							<p>
-								{summary.done >= limit
+								{limit && summary.done >= limit
 									? 'Daily puzzle limit reached.'
-									: 'Daily rated limit reached.'}
+									: !settings.newPuzzleLimit
+										? 'New rated puzzles are off.'
+										: 'Daily rated limit reached.'}
 							</p>
 						{/if}
 						{#if !summary.items.length && summary.next}<p>
@@ -491,15 +485,20 @@
 				</section>
 				<section>
 					<small>02 / New puzzles</small>
-					<h2>{summary.rated} / {newPuzzleLimit} <span>rated today</span></h2>
-					<progress
-						class="daily"
-						aria-label="Rated puzzles today"
-						max={newPuzzleLimit}
-						value={summary.rated}
-					></progress>
+					{#if settings.newPuzzleLimit}
+						<h2>
+							{summary.rated} / {settings.newPuzzleLimit}
+							<span>rated today</span>
+						</h2>
+						<progress
+							class="daily"
+							aria-label="Rated puzzles today"
+							max={settings.newPuzzleLimit}
+							value={summary.rated}
+						></progress>
+					{:else}<h2>Reviews only</h2>{/if}
 					<p>
-						New Lichess puzzles count toward your daily limit. A wrong move or
+						New puzzles come from Lichess after reviews. A wrong move or
 						revealing the solution counts as a rated loss and adds the puzzle to
 						FSRS.
 					</p>
@@ -545,27 +544,9 @@
 			</div>
 			<details>
 				<summary>Settings</summary>
-				<p id="limit-help">
-					Due reviews come first. Up to {newPuzzleLimit} new rated puzzles fill the
-					remaining slots. Same-day repeats are extra.
-				</p>
-				<form class="filters" onsubmit={saveLimit}>
-					<label
-						>Daily puzzle limit
-						<input
-							type="number"
-							min="1"
-							max={Number.MAX_SAFE_INTEGER}
-							required
-							disabled={busy}
-							bind:value={draftLimit}
-							aria-describedby="limit-help"
-						/>
-					</label>
-					<button class="primary" disabled={busy || draftLimit === limit}
-						>Save limit</button
-					>
-				</form>
+				{#key deck.revision}
+					<TrainingSettings {deck} {busy} save={saveSettings} />
+				{/key}
 			</details>
 			<details>
 				<summary>Deck &amp; backup</summary>
@@ -643,6 +624,7 @@
 			{#key sessionIndex}
 				<PuzzleReview
 					item={current}
+					retirementDays={settings.retirementDays}
 					puzzle={fresh ?? current!.puzzle}
 					{busy}
 					record={fresh ? recordFresh : record}
@@ -798,13 +780,6 @@
 		font-size: 14px;
 		flex: 1;
 	}
-	form input {
-		width: 10rem;
-	}
-	form.filters label {
-		flex: none;
-	}
-	form input,
 	select {
 		font: inherit;
 		color: inherit;

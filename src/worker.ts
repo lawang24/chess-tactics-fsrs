@@ -12,7 +12,7 @@ async function read(db: D1Database, account: string) {
 	const [meta, rows] = await db.batch<Record<string, unknown>>([
 		db
 			.prepare(
-				'SELECT revision, synced, fresh, review_limit FROM decks WHERE account = ?'
+				'SELECT revision, synced, fresh, review_limit, training_settings FROM decks WHERE account = ?'
 			)
 			.bind(account),
 		db
@@ -24,6 +24,9 @@ async function read(db: D1Database, account: string) {
 		account,
 		revision: row?.revision ?? 0,
 		reviewLimit: row?.review_limit ?? null,
+		settings: row?.training_settings
+			? JSON.parse(String(row.training_settings))
+			: null,
 		synced: row?.synced ?? 0,
 		fresh: row ? JSON.parse(String(row.fresh)) : {},
 		cards: rows.results.map((r) => JSON.parse(String(r.data)))
@@ -45,6 +48,24 @@ function validItem(item: Mistake) {
 	);
 }
 
+function validSettings(settings: NonNullable<Deck['settings']>) {
+	const { newPuzzleLimit, retention, retirementDays, learnAheadMinutes } =
+		settings;
+	return (
+		Number.isSafeInteger(newPuzzleLimit) &&
+		newPuzzleLimit >= 0 &&
+		Number.isSafeInteger(retention) &&
+		retention >= 1 &&
+		retention <= 99 &&
+		Number.isSafeInteger(retirementDays) &&
+		retirementDays >= 0 &&
+		Number.isSafeInteger(learnAheadMinutes) &&
+		learnAheadMinutes >= 0 &&
+		learnAheadMinutes <= 1440 &&
+		Object.keys(settings).length === 4
+	);
+}
+
 async function write(db: D1Database, account: string, request: Request) {
 	const deck: Deck = await request.json().catch(() => null);
 	if (
@@ -54,6 +75,7 @@ async function write(db: D1Database, account: string, request: Request) {
 		deck.revision < 0 ||
 		(deck.reviewLimit != null &&
 			(!Number.isSafeInteger(deck.reviewLimit) || deck.reviewLimit < 1)) ||
+		(deck.settings != null && !validSettings(deck.settings)) ||
 		!Number.isSafeInteger(deck.synced) ||
 		!deck.fresh ||
 		typeof deck.fresh !== 'object' ||
@@ -67,28 +89,32 @@ async function write(db: D1Database, account: string, request: Request) {
 	// D1 batches are atomic. Only this request's successful revision change
 	// can authorize its card upserts, even when another device just saved.
 	const id = crypto.randomUUID();
+	const settings = deck.settings ? JSON.stringify(deck.settings) : null;
 	const mutations = [
 		deck.revision === 0
 			? db
 					.prepare(
-						'INSERT OR IGNORE INTO decks(account,revision,synced,fresh,write_id,review_limit) VALUES (?,1,?,?,?,?)'
+						'INSERT OR IGNORE INTO decks(account,revision,synced,fresh,write_id,review_limit,training_settings) VALUES (?,1,?,?,?,?,?)'
 					)
 					.bind(
 						account,
 						deck.synced,
 						JSON.stringify(deck.fresh),
 						id,
-						deck.reviewLimit ?? null
+						deck.reviewLimit ?? null,
+						settings
 					)
 			: db
 					.prepare(
-						'UPDATE decks SET revision=revision+1,synced=?,fresh=?,write_id=?,review_limit=COALESCE(?,review_limit) WHERE account=? AND revision=?'
+						'UPDATE decks SET revision=revision+1,synced=?,fresh=?,write_id=?,review_limit=CASE WHEN ? THEN ? ELSE review_limit END,training_settings=COALESCE(?,training_settings) WHERE account=? AND revision=?'
 					)
 					.bind(
 						deck.synced,
 						JSON.stringify(deck.fresh),
 						id,
+						Number(deck.reviewLimit !== undefined),
 						deck.reviewLimit ?? null,
+						settings,
 						account,
 						deck.revision
 					)

@@ -8,6 +8,7 @@
 	import { applyUciMove } from '$lib/chess';
 	import { isRetired, play, type Mistake } from './local';
 
+	export let retirementDays: number;
 	export let item: Mistake | null;
 	export let puzzle: Mistake['puzzle'];
 	export let busy: boolean;
@@ -87,8 +88,10 @@
 			? graded
 				? 'Win recorded on Lichess.'
 				: 'Loss recorded on Lichess. Retries are unrated.'
-			: isRetired(item)
-				? 'Retired from review. Your next interval exceeded 30 days.'
+			: isRetired(item, retirementDays)
+				? 'Retired from review. Your next interval exceeded ' +
+					retirementDays +
+					(retirementDays === 1 ? ' day.' : ' days.')
 				: (retrying ? 'Original grade kept. ' : '') +
 					'Next review ' +
 					new Date(item.card.due).toLocaleString(undefined, {
@@ -472,7 +475,7 @@
 			</div>
 		{/if}
 		<div class="links">
-			{#if item && !isRetired(item)}
+			{#if item && !isRetired(item, retirementDays)}
 				{@render suspension()}
 				<button class="suspend" disabled={busy} onclick={onSuspend}
 					>Suspend puzzle</button

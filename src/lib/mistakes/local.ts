@@ -18,7 +18,14 @@ export interface Mistake {
 	suspended: boolean;
 	attempts: { time: number; solved: boolean }[];
 }
+export const defaults = {
+	newPuzzleLimit: 15,
+	retention: 90,
+	retirementDays: 30,
+	learnAheadMinutes: 20
+};
 export interface Deck {
+	settings?: typeof defaults | null;
 	account: string;
 	revision: number;
 	reviewLimit?: number | null;
@@ -60,7 +67,8 @@ export function recordRated(
 			card: serializeFsrsCard(createReviewCard(new Date(time)))
 		},
 		false,
-		time
+		time,
+		deck.settings?.retention
 	);
 	return {
 		...updated,
@@ -86,24 +94,29 @@ export function play(
 	};
 }
 
-export function grade(item: Mistake, solved: boolean, time: number): Mistake {
+export function grade(
+	item: Mistake,
+	solved: boolean,
+	time: number,
+	retention = defaults.retention
+): Mistake {
 	const card = serializeFsrsCard(
 		scheduleReview(deserializeFsrsCard(item.card), solved ? 'good' : 'again', {
+			parameters: { request_retention: retention / 100 },
 			reviewedAt: new Date(time)
 		}).card
 	);
 	return { ...item, card, attempts: [...item.attempts, { time, solved }] };
 }
 
-export function isRetired(item: Mistake) {
-	return item.card.scheduled_days > 30;
+export function isRetired(item: Mistake, days = defaults.retirementDays) {
+	return days > 0 && item.card.scheduled_days > days;
 }
 
-export const defaultReviewLimit = 30;
-export const newPuzzleLimit = 15;
-export const learnAheadMinutes = 20;
 export function today(deck: Deck, now: number, canPlayRated = true) {
-	const limit = deck.reviewLimit ?? defaultReviewLimit;
+	const limit = deck.reviewLimit ?? Infinity;
+	const { newPuzzleLimit, retirementDays, learnAheadMinutes } =
+		deck.settings ?? defaults;
 	const start = studyDayStart(now);
 	const played = new Set(
 		Object.keys(deck.fresh).filter((id) => deck.fresh[id] >= start)
@@ -115,7 +128,10 @@ export function today(deck: Deck, now: number, canPlayRated = true) {
 	// Historical imports without a ChessAnki attempt stay in backups only.
 	const active = deck.cards
 		.filter(
-			(item) => item.attempts.length && !item.suspended && !isRetired(item)
+			(item) =>
+				item.attempts.length &&
+				!item.suspended &&
+				!isRetired(item, retirementDays)
 		)
 		.map((item) => ({ item, time: reviewDue(item.card) }))
 		.sort(
@@ -165,7 +181,9 @@ export function today(deck: Deck, now: number, canPlayRated = true) {
 		done: played.size,
 		next,
 		waiting,
-		suspended: deck.cards.filter((item) => item.suspended && !isRetired(item))
+		suspended: deck.cards.filter(
+			(item) => item.suspended && !isRetired(item, retirementDays)
+		)
 	};
 }
 

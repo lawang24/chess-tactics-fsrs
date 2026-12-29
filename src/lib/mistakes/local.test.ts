@@ -1,6 +1,14 @@
 import { State } from 'ts-fsrs';
 import { describe, expect, it } from 'vitest';
-import { recordRated, today, play, grade, restore, type Deck } from './local';
+import {
+	defaults,
+	recordRated,
+	today,
+	play,
+	grade,
+	restore,
+	type Deck
+} from './local';
 
 const now = Date.parse('2026-06-15T16:00:00Z');
 const empty: Deck = {
@@ -22,6 +30,44 @@ const puzzle = {
 const yesterday = now - 86400000;
 const missed = recordRated(empty, puzzle, false, yesterday);
 describe('training deck', () => {
+	it('allows unlimited reviews while capping new puzzles separately', () => {
+		const cards = Array.from({ length: 40 }, (_, i) => ({
+			...missed.cards[0],
+			puzzle: { ...puzzle, id: String(i) }
+		}));
+		const deck = {
+			...empty,
+			cards,
+			settings: { ...defaults, newPuzzleLimit: 3 }
+		};
+		expect(today(deck, now)).toMatchObject({ waiting: 0, newCount: 3 });
+		expect(today(deck, now).items).toHaveLength(40);
+	});
+	it('applies retirement and learn-ahead settings without changing card data', () => {
+		const settings = { ...defaults, newPuzzleLimit: 0, learnAheadMinutes: 0 };
+		const deck = recordRated({ ...empty, settings }, puzzle, false, now);
+		expect(today(deck, now).items).toEqual([]);
+		expect(today(deck, now + 60000).items).toHaveLength(1);
+		expect(
+			today({ ...deck, settings: { ...settings, learnAheadMinutes: 1 } }, now)
+				.early
+		).toBe(true);
+		const item = deck.cards[0];
+		item.card.scheduled_days = 45;
+		expect(today(deck, now).activeCount).toBe(0);
+		for (const retirementDays of [0, 45])
+			expect(
+				today({ ...deck, settings: { ...settings, retirementDays } }, now)
+					.activeCount
+			).toBe(1);
+	});
+	it('uses desired retention when scheduling the next long-term review', () => {
+		const item = grade(missed.cards[0], true, yesterday + 60000);
+		const next = grade(item, true, yesterday + 660000);
+		expect(grade(next, true, now, 80).card.scheduled_days).toBeGreaterThan(
+			grade(next, true, now, 95).card.scheduled_days
+		);
+	});
 	it('counts rated wins without scheduling them and schedules misses once', () => {
 		const win = recordRated(empty, puzzle, true, now);
 		expect(win.cards).toHaveLength(0);

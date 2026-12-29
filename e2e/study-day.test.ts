@@ -40,9 +40,9 @@ test('an existing day-long review becomes available at 4 AM local time', async (
 		})
 	);
 	await page.goto('/');
-	await expect(page.getByText('1 / 20 puzzles today')).toBeVisible();
+	await expect(page.getByText('1 / 20 puzzles reviewed today')).toBeVisible();
 	await expect(page.getByText(/Next review.*4:00 AM/)).toBeVisible();
 	await page.clock.fastForward(31000);
-	await expect(page.getByText('0 / 20 puzzles today')).toBeVisible();
+	await expect(page.getByText('0 / 20 puzzles reviewed today')).toBeVisible();
 	await expect(page.getByText('1 review due')).toBeVisible();
 });

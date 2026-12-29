@@ -46,6 +46,10 @@ export async function save(
 ): Promise<Deck> {
 	if (previous.reviewLimit === undefined && next.reviewLimit !== undefined)
 		throw new Error('This server does not support account review limits yet.');
+	if (previous.settings === undefined && next.settings != null)
+		throw new Error(
+			'The deck server needs an update before it can save training settings.'
+		);
 	// Deck operations preserve the object identity of unchanged cards.
 	const unchanged = new Set(previous.cards);
 	const cards = next.cards.filter((card) => !unchanged.has(card));

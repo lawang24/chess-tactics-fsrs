@@ -9,7 +9,9 @@ Connect your Lichess account to train in one session. **Sync now** refreshes you
 - **Reviews** come first, oldest due date first. Reviews and practice never affect your Lichess rating.
 - **New puzzles** come directly from Lichess when no reviews are due. The next button indicates when play becomes rated. A wrong move or showing the solution counts as a loss. Only misses enter FSRS. Each time you advance, due reviews take priority again.
 - **Study days** start at 4 AM local time. Reviews scheduled in days become available at that boundary. Learning and relearning steps measured in minutes keep their exact delays.
-- **Daily puzzle limit** in Settings covers distinct puzzles across both modes (30 by default). Up to 15 can be new rated puzzles. For example, with a limit of 20 and 8 due reviews, you can play 12 new puzzles. Same-day repeats are extra. When no due reviews or new rated puzzles are available, you can review today’s learning and relearning puzzles up to 20 minutes early.
+- **Daily puzzle limit** defaults to unlimited. Existing account limits are preserved. A finite limit covers distinct puzzles across both modes, with same-day repeats extra. **New rated puzzles per day** defaults to 15. For example, with a daily limit of 20 and 8 due reviews, you can play 12 new puzzles. Set new puzzles to 0 for reviews only.
+- **Desired retention** defaults to 90%. Changes affect future grades without recalculating existing due dates. **Retirement interval** removes puzzles from rotation when their scheduled interval exceeds 30 days by default. Changing the threshold updates the queue immediately. Set it to 0 to disable retirement.
+- **Learn ahead** offers learning and relearning repeats up to 20 minutes early within the same study day once other work runs out. Set it to 0 to wait until each review is due.
 - **Suspended puzzles** stay out of the queue until you restore them. Your review history stays intact.
 
 ## Getting started
@@ -29,7 +31,7 @@ For isolated deck storage or local Worker changes, run `CHESS_LOCAL_DB=1 npm run
 
 A Cloudflare Worker verifies your Lichess account and saves your deck in D1. Sign in once per browser for up to 90 days. The Worker exchanges the OAuth code, stores the encrypted Lichess token in D1 and makes authenticated puzzle requests. A Secure, HTTP-only cookie holds the random session key. Disconnecting deletes that browser’s server session and keeps your deck. Clearing site data or revoking Lichess access also requires signing in again.
 
-Apply any pending SQL files in `migrations/` in order before deploying the Worker and client together. The account review limit requires `0003_review_limit.sql`.
+Apply any pending SQL files in `migrations/` in order before deploying the Worker and client together. Account settings require `0003_review_limit.sql` and `0004_training_settings.sql`.
 
 Loading and saving reviews requires an internet connection. Use **Deck & backup** to export or import JSON for the same account. Imports keep existing reviews and suspensions. If you used an earlier browser-only version, open it on the original browser and address to export your deck. **Import browser deck** can also read an existing IndexedDB deck when the app runs at that same address.
 

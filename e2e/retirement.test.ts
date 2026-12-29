@@ -53,5 +53,5 @@ test('a long interval retires the solved puzzle and keeps daily credit', async (
 	await expect(page.getByText('Suspend puzzle')).toHaveCount(0);
 	await page.getByRole('button', { name: 'Finish session' }).click();
 	await expect(page.getByText('0 active review puzzles')).toBeVisible();
-	await expect(page.getByText('1 / 1 puzzles today')).toBeVisible();
+	await expect(page.getByText('1 / 1 puzzles reviewed today')).toBeVisible();
 });

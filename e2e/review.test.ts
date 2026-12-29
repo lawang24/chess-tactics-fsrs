@@ -55,7 +55,7 @@ async function setup(page: Page) {
 test('a miss, a retry and a replay only record one grade', async ({ page }) => {
 	const { reviews, button, move } = await setup(page);
 	const header = page.getByRole('banner');
-	await expect(header.getByText('0 / 30 today')).toBeVisible();
+	await expect(header.getByText('0 today')).toBeVisible();
 	await expect(header.getByText('1 due now')).toBeVisible();
 	await expect(header.getByText('0 repeats · 15 new left')).toBeVisible();
 	await move('e3e2');
@@ -88,7 +88,7 @@ test.describe('on a phone', () => {
 		const engine = page.getByRole('img', { name: /^White evaluation / });
 		await expect(button('Suspend puzzle')).toBeVisible();
 		await expect(
-			page.getByText('0 / 30 today').filter({ visible: true })
+			page.getByText('0 today').filter({ visible: true })
 		).toBeVisible();
 		await expect(page.getByText('0 repeats · 15 new left')).toBeVisible();
 		await expect(
@@ -103,7 +103,7 @@ test.describe('on a phone', () => {
 		await button('Show solution').click();
 		await expect(engine).toBeVisible();
 		await expect(
-			page.getByText('1 / 30 today').filter({ visible: true })
+			page.getByText('1 today').filter({ visible: true })
 		).toBeVisible();
 		expect((await board.boundingBox())!.width).toBeLessThan(350);
 		expect((await engine.boundingBox())!.x).toBeGreaterThanOrEqual(0);
