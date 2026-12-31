@@ -3,7 +3,11 @@
 	import { warmStockfish } from '$lib/mistakes/stockfish';
 	import Mistakes from '$lib/mistakes/Mistakes.svelte';
 
-	onMount(warmStockfish);
+	const preview =
+		import.meta.env.DEV && typeof window !== 'undefined'
+			? new URLSearchParams(window.location.search).get('promotion')
+			: null;
+	if (!preview) onMount(warmStockfish);
 </script>
 
 <svelte:head>
@@ -14,7 +18,13 @@
 	/>
 </svelte:head>
 
-<Mistakes />
+{#if import.meta.env.DEV && preview}
+	{#await import('$lib/trainer/PromotionPreview.svelte') then { default: Preview }}
+		<Preview mobile={preview === 'mobile'} />
+	{/await}
+{:else}
+	<Mistakes />
+{/if}
 
 <style>
 	:global(body) {

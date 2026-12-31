@@ -4,6 +4,7 @@
 	import license from 'stockfish/Copying.txt?url';
 	import { Chess } from 'chess.js';
 	import type { Key } from 'chessground/types';
+	import Promotion from '$lib/trainer/Promotion.svelte';
 	import TrainerBoard from '$lib/trainer/TrainerBoard.svelte';
 	import { applyUciMove } from '$lib/chess';
 	import { isRetired, play, type Mistake } from './local';
@@ -303,13 +304,11 @@
 			</div>
 		{/if}
 		{#if promotion}
-			<div class="promotion">
-				<b>Promote to</b>
-				{#each ['Queen', 'Rook', 'Bishop', 'Knight'] as name, i (name)}
-					<button onclick={() => promote('qrbn'[i])}>{name}</button>
-				{/each}
-				<button onclick={() => promote('')}>Cancel</button>
-			</div>
+			<Promotion
+				destination={promotion.slice(2)}
+				orientation={black !== flipped ? 'black' : 'white'}
+				choose={promote}
+			/>
 		{/if}
 	</div>
 
@@ -549,8 +548,7 @@
 		min-width: 0;
 	}
 	.panel,
-	.info,
-	.promotion {
+	.info {
 		border-radius: 12px;
 		background: #fff;
 		box-shadow: 0 3px 12px #24333309;
@@ -786,16 +784,6 @@
 		padding: 4px 7px;
 		text-transform: capitalize;
 		font-size: 13px;
-	}
-	.promotion {
-		position: absolute;
-		inset: 50% auto auto 50%;
-		transform: translate(-50%, -50%);
-		padding: 16px;
-		z-index: 20;
-		display: grid;
-		min-width: 190px;
-		text-align: center;
 	}
 	.open-lichess {
 		display: none;

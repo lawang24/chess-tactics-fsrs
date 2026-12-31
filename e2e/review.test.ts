@@ -1,7 +1,10 @@
 import { login, dueCard } from './login';
 import { test, expect, type Page } from '@playwright/test';
 
-async function setup(page: Page) {
+async function setup(
+	page: Page,
+	position: Partial<Parameters<typeof dueCard>[0]> = {}
+) {
 	const reviews: boolean[] = [];
 	await login(page.request, 'review');
 	await page.route('**/api/deck', (route) => {
@@ -23,7 +26,8 @@ async function setup(page: Page) {
 						lastMove: 'f4d5',
 						solution: ['e3h3', 'c4d3', 'h3d3'],
 						themes: ['middlegame', 'short', 'crushing'],
-						plays: 26463
+						plays: 26463,
+						...position
 					})
 				],
 				fresh: {}
@@ -209,4 +213,23 @@ test('Stockfish warms before reveal and analyzes during playback', async ({
 	await expect(button('Rxd3')).toHaveAttribute('aria-current', 'step');
 	await expect(engine).toBeVisible();
 	expect(workers).toHaveLength(1);
+});
+
+test('canceling promotion leaves the grade open for an underpromotion', async ({
+	page
+}) => {
+	const { button, move, reviews } = await setup(page, {
+		fen: '6k1/2P2ppp/8/3b4/8/5P2/5KPP/8 w - - 0 43',
+		lastMove: 'e6d5',
+		solution: ['c7c8n']
+	});
+	await move('c7c8');
+	await expect(button('Promote to Queen')).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(button('Promote to Queen')).toBeHidden();
+	expect(reviews).toEqual([]);
+	await move('c7c8');
+	await button('Promote to Knight').click();
+	await expect(button('c8=N')).toBeVisible();
+	await expect.poll(() => reviews).toEqual([true]);
 });
