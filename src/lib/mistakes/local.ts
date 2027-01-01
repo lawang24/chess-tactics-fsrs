@@ -4,6 +4,7 @@ import {
 	createReviewCard,
 	studyDayStart,
 	reviewDue,
+	retrievability,
 	deserializeFsrsCard,
 	scheduleReview,
 	serializeFsrsCard,
@@ -140,7 +141,23 @@ export function today(deck: Deck, now: number, canPlayRated = true) {
 		);
 	const slots = Math.max(0, limit - played.size);
 	let remaining = slots;
-	const due = active.filter(({ time }) => time <= now).map(({ item }) => item);
+	// Stable sorting preserves due order for learning steps and equal recall.
+	// Rank before allocating daily slots so the most at-risk reviews fit.
+	const due = active
+		.filter(({ time }) => time <= now)
+		.map(({ item }) => {
+			const { state, stability, last_review } = item.card;
+			const learning = state === State.Learning || state === State.Relearning;
+			const last = last_review
+				? Date.parse(last_review)
+				: item.attempts.at(-1)!.time;
+			return {
+				item,
+				priority: learning ? -1 : retrievability(stability, last, now)
+			};
+		})
+		.sort((a, b) => a.priority - b.priority)
+		.map(({ item }) => item);
 	const dueNow = due.filter((item) => {
 		if (played.has(item.puzzle.id)) return true;
 		if (!remaining) return false;

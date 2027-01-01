@@ -30,9 +30,11 @@ async function setup(page: Page, account: string) {
 			return route.fulfill({ json: { rounds: [] } });
 		return route.fulfill({
 			json: {
-				rounds: body.solutions,
+				rounds: [
+					{ ...body.solutions[0], ratingDiff: posts.length === 1 ? 10 : -12 }
+				],
 				puzzles: [entry('def34')],
-				glicko: { rating: 1510 }
+				glicko: { rating: posts.length === 1 ? 1510 : 1498 }
 			}
 		});
 	});
@@ -59,14 +61,25 @@ test('rated results count once, next puzzle is bundled and misses persist', asyn
 }) => {
 	const { button, move, posts, gets } = await setup(page, 'rated');
 	await move('f7');
-	await expect(page.getByText('Win recorded on Lichess.')).toBeVisible();
+	await expect(page.getByText('Puzzle Rating 1200')).toBeVisible();
+	await expect(
+		page.getByLabel('Lichess rating changed from 1500 to 1510')
+	).toContainText('+10');
+	await button('Practice again').click();
+	await move('f7');
+	await expect(page.getByText('+10')).toBeVisible();
 	await button('Next rated puzzle').click();
 	await expect(page.getByText(/Puzzle #def34/)).toBeVisible();
+	await expect(page.getByText('+10')).toHaveCount(0);
 	await move('h4');
+	await expect(
+		page.getByLabel('Lichess rating changed from 1510 to 1498')
+	).toContainText('−12');
 	await expect(page.getByText(/was incorrect/)).toBeVisible();
 	await expect(button('Show solution')).toBeEnabled();
 	await move('f7');
 	await expect(page.getByText('Practice complete')).toBeVisible();
+	await expect(page.getByText('−12')).toBeVisible();
 	await button('Back to today').click();
 	await page.reload();
 	await expect(page.getByText('1 active review puzzle')).toBeVisible();

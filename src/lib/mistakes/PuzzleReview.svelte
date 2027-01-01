@@ -11,6 +11,7 @@
 
 	export let retirementDays: number;
 	export let item: Mistake | null;
+	export let ratingChange: { before: number; after: number } | undefined;
 	export let puzzle: Mistake['puzzle'];
 	export let busy: boolean;
 	export let record: (solved: boolean) => Promise<boolean>;
@@ -323,7 +324,7 @@
 						class="open-lichess">Open on Lichess</span
 					> ↗</a
 				>
-				<span>Rating <b>{puzzle.rating}</b></span>
+				<span>Puzzle Rating <b>{puzzle.rating}</b></span>
 			</div>
 			<div
 				class="feedback"
@@ -349,15 +350,45 @@
 				</div>
 				<div>
 					<h1 id="page-title">{heading}</h1>
-					<p
-						class:hint={!finished &&
-							!history &&
-							!failed &&
-							!reached &&
-							!retrying}
-					>
-						{detail}
-					</p>
+					{#if !finished || !ratingChange}
+						<p
+							class:hint={!finished &&
+								!history &&
+								!failed &&
+								!reached &&
+								!retrying}
+						>
+							{detail}
+						</p>
+					{/if}
+					{#if ratingChange && (finished || failed)}
+						{@const delta = ratingChange.after - ratingChange.before}
+						<p
+							class="rating-change"
+							aria-label={`Lichess rating changed from ${ratingChange.before} to ${ratingChange.after}`}
+						>
+							{ratingChange.before}
+							<svg
+								width="17"
+								height="17"
+								viewBox="0 0 24 24"
+								aria-hidden="true"
+							>
+								<path
+									d="M4 12h16M14 6l6 6-6 6"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="2"
+									stroke-linecap="round"
+									stroke-linejoin="round"
+								/>
+							</svg>
+							<strong>{ratingChange.after}</strong>
+							<span class:gain={delta > 0} class:loss={delta < 0}
+								>{delta > 0 ? '+' : delta < 0 ? '−' : ''}{Math.abs(delta)}</span
+							>
+						</p>
+					{/if}
 				</div>
 			</div>
 			<div class="notation">
@@ -627,6 +658,32 @@
 		line-height: 1.42;
 		color: #536761;
 	}
+	.rating-change {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-size: 16px;
+		font-variant-numeric: tabular-nums;
+	}
+	.rating-change strong {
+		color: #213f35;
+	}
+	.rating-change span {
+		font-size: 14px;
+		font-weight: 750;
+		line-height: 1.3;
+		padding: 3px 9px;
+		border-radius: 6px;
+		background: #e9eeec;
+	}
+	.rating-change .gain {
+		color: #146045;
+		background: #d4edde;
+	}
+	.rating-change .loss {
+		color: #a63926;
+		background: #ffded2;
+	}
 	.symbol {
 		display: grid;
 		place-items: center;
@@ -802,8 +859,7 @@
 		.solving nav,
 		.links button,
 		.hint,
-		.puzzle-id,
-		.meta > span {
+		.puzzle-id {
 			display: none;
 		}
 		.open-lichess {
@@ -830,10 +886,7 @@
 			grid-column: 1/-1;
 		}
 		.meta {
-			order: 1;
-			justify-content: center;
-			border: none;
-			padding: 0;
+			padding: 0 12px 0 0;
 			font-size: 13px;
 		}
 		.meta a {

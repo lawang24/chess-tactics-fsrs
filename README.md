@@ -6,7 +6,7 @@ Play rated puzzles on [Lichess](https://lichess.org) and practice the ones you m
 
 Connect your Lichess account to train in one session. **Sync now** refreshes your saved ChessAnki deck across devices. ChessAnki does not fetch your Lichess puzzle history. Previously imported puzzles without a ChessAnki attempt stay in your backup and out of the queue.
 
-- **Reviews** come first, oldest due date first. Reviews and practice never affect your Lichess rating.
+- **Reviews** start with due learning and relearning puzzles, oldest due first. Among other due puzzles, FSRS prioritizes those you’re least likely to remember. Earlier due dates break ties. This order applies before the daily limit. Reviews and practice never affect your Lichess rating.
 - **New puzzles** come directly from Lichess when no reviews are due. The next button indicates when play becomes rated. A wrong move or showing the solution counts as a loss. Only misses enter FSRS. Each time you advance, due reviews take priority again.
 - **Study days** start at 4 AM local time. Reviews scheduled in days become available at that boundary. Learning and relearning steps measured in minutes keep their exact delays.
 - **Daily puzzle limit** defaults to unlimited. Existing account limits are preserved. A finite limit covers distinct puzzles across both modes, with same-day repeats extra. **New rated puzzles per day** defaults to 15. For example, with a daily limit of 20 and 8 due reviews, you can play 12 new puzzles. Set new puzzles to 0 for reviews only.

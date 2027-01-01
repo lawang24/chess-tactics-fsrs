@@ -48,6 +48,7 @@
 	let fresh: Puzzle | null = null;
 	let queued: Awaited<ReturnType<typeof batch>>['puzzles'][number] | undefined;
 	let rating: number | undefined;
+	let ratingChange: { before: number; after: number } | undefined;
 	let difficulty = 'normal';
 	let angle = 'mix';
 	let sessionIndex = 0;
@@ -165,6 +166,7 @@
 			if (!entry)
 				throw new Error('No puzzles available. Try a different theme.');
 			fresh = position(entry);
+			ratingChange = undefined;
 			current = null;
 			sessionIndex++;
 			screen = 'board';
@@ -184,7 +186,15 @@
 					win
 				});
 				confirmed = true;
-				rating = data.glicko?.rating;
+				const diff = data.rounds?.find(
+					(round) => round.id === puzzle.id && round.win === win
+				)?.ratingDiff;
+				const after =
+					data.glicko?.rating ??
+					(rating != null && diff != null ? rating + diff : undefined);
+				const before = after != null && diff != null ? after - diff : rating;
+				if (before != null && after != null) ratingChange = { before, after };
+				rating = after;
 				queued = data.puzzles?.[0];
 			} catch (e) {
 				// A lost response may still have changed the rating. Never replay the POST.
@@ -624,6 +634,7 @@
 			{#key sessionIndex}
 				<PuzzleReview
 					item={current}
+					ratingChange={fresh ? ratingChange : undefined}
 					retirementDays={settings.retirementDays}
 					puzzle={fresh ?? current!.puzzle}
 					{busy}

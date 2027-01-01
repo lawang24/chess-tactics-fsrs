@@ -1,6 +1,7 @@
 import {
 	createEmptyCard,
 	dateDiffInDays,
+	forgetting_curve,
 	fsrs,
 	generatorParameters,
 	Rating,
@@ -64,6 +65,21 @@ function studyDate(time: Date) {
 	return new Date(
 		Date.UTC(start.getFullYear(), start.getMonth(), start.getDate())
 	);
+}
+
+const weights = generatorParameters().w;
+
+export function retrievability(
+	stability: number,
+	lastReview: number,
+	now: number
+) {
+	// Use the same study-day boundaries as grading, even across DST.
+	const days = dateDiffInDays(
+		studyDate(new Date(lastReview)),
+		studyDate(new Date(now))
+	);
+	return forgetting_curve(weights, Math.max(0, days), stability);
 }
 
 // Derive existing cards' availability without rewriting the saved deck.

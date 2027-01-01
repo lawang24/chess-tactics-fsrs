@@ -30,6 +30,60 @@ const puzzle = {
 const yesterday = now - 86400000;
 const missed = recordRated(empty, puzzle, false, yesterday);
 describe('training deck', () => {
+	it('prioritizes learning, then lowest recall before applying the daily limit', () => {
+		const review = (
+			id: string,
+			daysAgo: number,
+			stability: number,
+			interval: number
+		) => {
+			const time = now - daysAgo * 86400000;
+			const item = recordRated(empty, { ...puzzle, id }, false, time).cards[0];
+			Object.assign(item.card, {
+				state: State.Review,
+				stability,
+				scheduled_days: interval,
+				due: new Date(time + interval * 86400000).toISOString()
+			});
+			return item;
+		};
+		const easy = review('easy', 12, 10, 10);
+		const weak = review('weak', 2, 1, 1);
+		const tied = review('tied', 4, 2, 2);
+		const future = review('future', 1, 0.2, 2);
+		const learning = recordRated(
+			empty,
+			{ ...puzzle, id: 'learning' },
+			false,
+			now - 120000
+		).cards[0];
+		const relearning = recordRated(
+			empty,
+			{ ...puzzle, id: 'relearning' },
+			false,
+			yesterday
+		).cards[0];
+		relearning.card.state = State.Relearning;
+		const deck = {
+			...empty,
+			cards: [easy, weak, future, learning, tied, relearning]
+		};
+		const snapshot = structuredClone(deck);
+		expect(today(deck, now).items).toEqual([
+			relearning,
+			learning,
+			tied,
+			weak,
+			easy
+		]);
+		expect(today({ ...deck, reviewLimit: 4 }, now)).toMatchObject({
+			items: [relearning, learning, tied, weak],
+			repeats: 1,
+			waiting: 1,
+			newCount: 0
+		});
+		expect(deck).toEqual(snapshot);
+	});
 	it('allows unlimited reviews while capping new puzzles separately', () => {
 		const cards = Array.from({ length: 40 }, (_, i) => ({
 			...missed.cards[0],
